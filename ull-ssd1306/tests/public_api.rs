@@ -1,129 +1,60 @@
-use core::{
-    future::Future,
-    task::{Context, Poll, Waker},
+use embassy_futures::block_on;
+use embedded_hal_mock::eh1::{
+    delay::{CheckedDelay, Transaction as DelayTx},
+    digital::{Mock as PinMock, State, Transaction as PinTx},
+    i2c::{Mock as I2cMock, Transaction as I2cTx},
 };
-use embedded_hal::digital::OutputPin;
-use embedded_hal_async::i2c::{ErrorKind, ErrorType};
-use std::pin::pin;
-use std::vec::Vec;
 use ull_ssd1306::{
     Address, DisplaySize128x32, PageRange, Rotation, ScrollDirection, ScrollFrameInterval, Ssd1306,
 };
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-struct MockI2cError;
-
-impl embedded_hal_async::i2c::Error for MockI2cError {
-    fn kind(&self) -> ErrorKind {
-        ErrorKind::Other
-    }
+/// One display write: control byte and payload, as two operations in one bus transaction.
+fn frame(address: u8, control: u8, payload: &[u8]) -> Vec<I2cTx> {
+    vec![
+        I2cTx::transaction_start(address),
+        I2cTx::write(address, vec![control]),
+        I2cTx::write(address, payload.to_vec()),
+        I2cTx::transaction_end(address),
+    ]
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-struct WriteFrame {
-    address: u8,
-    bytes: Vec<u8>,
-}
-
-#[derive(Debug, Default)]
-struct MockI2c {
-    writes: Vec<WriteFrame>,
-}
-
-impl ErrorType for MockI2c {
-    type Error = MockI2cError;
-}
-
-impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
-    async fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [embedded_hal_async::i2c::Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        // Adjacent writes in one transaction are one bus write (embedded-hal 1.0).
-
-        let mut bytes = Vec::new();
-
-        for operation in operations {
-            match operation {
-                embedded_hal_async::i2c::Operation::Read(_) => return Err(MockI2cError),
-
-                embedded_hal_async::i2c::Operation::Write(chunk) => bytes.extend_from_slice(chunk),
-            }
-        }
-
-        self.writes.push(WriteFrame { address, bytes });
-
-        Ok(())
-    }
-}
-
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-struct MockPinError;
-
-impl embedded_hal::digital::Error for MockPinError {
-    fn kind(&self) -> embedded_hal::digital::ErrorKind {
-        embedded_hal::digital::ErrorKind::Other
-    }
-}
-
-#[derive(Debug, Default)]
-struct MockDelay {
-    calls_us: Vec<u32>,
-}
-
-impl embedded_hal_async::delay::DelayNs for MockDelay {
-    async fn delay_ns(&mut self, ns: u32) {
-        self.calls_us.push(ns.div_ceil(1_000));
-    }
-}
-
-#[derive(Debug, Default)]
-struct MockResetPin {
-    levels: Vec<bool>,
-}
-
-impl embedded_hal::digital::ErrorType for MockResetPin {
-    type Error = MockPinError;
-}
-
-impl OutputPin for MockResetPin {
-    fn set_low(&mut self) -> core::result::Result<(), Self::Error> {
-        self.levels.push(false);
-        Ok(())
-    }
-
-    fn set_high(&mut self) -> core::result::Result<(), Self::Error> {
-        self.levels.push(true);
-        Ok(())
-    }
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let mut future = pin!(future);
-
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(output) => return output,
-            Poll::Pending => core::hint::spin_loop(),
-        }
-    }
+fn bus(parts: &[Vec<I2cTx>]) -> I2cMock {
+    I2cMock::new(&parts.concat())
 }
 
 #[test]
 fn buffered_flow_supports_init_draw_and_partial_flush() {
     block_on(async {
+        let a = 0x3D;
         let mut display = Ssd1306::with_address(
-            MockI2c::default(),
+            bus(&[
+                frame(
+                    a,
+                    0x00,
+                    &[
+                        0xAE, 0xD5, 0x80, 0xA8, 0x1F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x00,
+                    ],
+                ),
+                frame(a, 0x00, &[0xA1, 0xC8]),
+                frame(
+                    a,
+                    0x00,
+                    &[
+                        0xDA, 0x02, 0x81, 0x7F, 0xD9, 0xF1, 0xA3, 0x00, 0x20, 0xDB, 0x40, 0xA4,
+                        0xA6, 0x2E, 0xAF,
+                    ],
+                ),
+                frame(a, 0x00, &[0x20, 0x00]),
+                frame(a, 0x00, &[0x21, 0x01, 0x02, 0x22, 0x01, 0x01]),
+                frame(a, 0x40, &[0x02, 0x02]),
+            ]),
             DisplaySize128x32,
             Rotation::Rotate180,
             Address::ALTERNATE,
         )
         .into_buffered_graphics_mode();
-        let mut delay = MockDelay::default();
-        let mut reset = MockResetPin::default();
+        let mut delay = CheckedDelay::new(&[DelayTx::delay_us(3), DelayTx::delay_us(3)]);
+        let mut reset = PinMock::new(&[PinTx::set(State::Low), PinTx::set(State::High)]);
 
         assert_eq!(display.width(), 128);
         assert_eq!(display.height(), 32);
@@ -139,26 +70,31 @@ fn buffered_flow_supports_init_draw_and_partial_flush() {
         display.set_pixel(2, 9, true);
         display.flush_area(1, 9, 2, 1).await.unwrap();
 
-        let i2c = display.release();
-
-        assert_eq!(reset.levels, Vec::from([false, true]));
-        assert_eq!(delay.calls_us, Vec::from([3, 3]));
-        assert_eq!(i2c.writes[0].address, 0x3D);
-        assert_eq!(i2c.writes[1].bytes, Vec::from([0x00, 0xA1, 0xC8]));
-        assert_eq!(i2c.writes[3].bytes, Vec::from([0x00, 0x20, 0x00]));
-        assert_eq!(
-            i2c.writes[4].bytes,
-            Vec::from([0x00, 0x21, 0x01, 0x02, 0x22, 0x01, 0x01])
-        );
-        assert_eq!(i2c.writes[5].bytes, Vec::from([0x40, 0x02, 0x02]));
+        display.release().done();
+        reset.done();
+        delay.done();
     })
 }
 
 #[test]
 fn scroll_restore_flow_rewrites_buffer_from_outside_the_crate() {
     block_on(async {
-        let mut display = Ssd1306::new(MockI2c::default(), DisplaySize128x32, Rotation::Rotate0)
-            .into_buffered_graphics_mode();
+        let mut framebuffer = vec![0u8; 512];
+        framebuffer[0] = 0x01;
+        let mut display = Ssd1306::new(
+            bus(&[
+                frame(0x3C, 0x00, &[0x2E]),
+                frame(0x3C, 0x00, &[0x27, 0x00, 0x00, 0x06, 0x03, 0x00, 0xFF]),
+                frame(0x3C, 0x00, &[0x2F]),
+                frame(0x3C, 0x00, &[0x2E]),
+                frame(0x3C, 0x00, &[0x20, 0x00]),
+                frame(0x3C, 0x00, &[0x21, 0x00, 0x7F, 0x22, 0x00, 0x03]),
+                frame(0x3C, 0x40, &framebuffer),
+            ]),
+            DisplaySize128x32,
+            Rotation::Rotate0,
+        )
+        .into_buffered_graphics_mode();
 
         display.set_pixel(0, 0, true);
         display
@@ -176,44 +112,46 @@ fn scroll_restore_flow_rewrites_buffer_from_outside_the_crate() {
 
         assert_eq!(display.buffer()[0], 0x01);
 
-        let i2c = display.release();
-
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x00, 0x2E]));
-        assert_eq!(
-            i2c.writes[1].bytes,
-            Vec::from([0x00, 0x27, 0x00, 0x00, 0x06, 0x03, 0x00, 0xFF])
-        );
-        assert_eq!(i2c.writes[2].bytes, Vec::from([0x00, 0x2F]));
-        assert_eq!(i2c.writes[3].bytes, Vec::from([0x00, 0x2E]));
-        assert_eq!(i2c.writes[4].bytes, Vec::from([0x00, 0x20, 0x00]));
-        assert_eq!(
-            i2c.writes[5].bytes,
-            Vec::from([0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x03])
-        );
-        assert_eq!(i2c.writes[6].bytes[0], 0x40);
-        assert_eq!(i2c.writes[6].bytes[1], 0x01);
+        display.release().done();
     })
 }
 
 #[test]
 fn buffered_mode_smoke_test() {
     block_on(async {
-        let mut display = Ssd1306::new(MockI2c::default(), DisplaySize128x32, Rotation::Rotate0)
-            .into_buffered_graphics_mode();
+        let mut framebuffer = vec![0u8; 512];
+        framebuffer[3] = 0x10;
+        let mut display = Ssd1306::new(
+            bus(&[
+                frame(
+                    0x3C,
+                    0x00,
+                    &[
+                        0xAE, 0xD5, 0x80, 0xA8, 0x1F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x00,
+                    ],
+                ),
+                frame(0x3C, 0x00, &[0xA0, 0xC0]),
+                frame(
+                    0x3C,
+                    0x00,
+                    &[
+                        0xDA, 0x02, 0x81, 0x7F, 0xD9, 0xF1, 0xA3, 0x00, 0x20, 0xDB, 0x40, 0xA4,
+                        0xA6, 0x2E, 0xAF,
+                    ],
+                ),
+                frame(0x3C, 0x00, &[0x20, 0x00]),
+                frame(0x3C, 0x00, &[0x21, 0x00, 0x7F, 0x22, 0x00, 0x03]),
+                frame(0x3C, 0x40, &framebuffer),
+            ]),
+            DisplaySize128x32,
+            Rotation::Rotate0,
+        )
+        .into_buffered_graphics_mode();
 
         display.init().await.unwrap();
         display.set_pixel(3, 4, true);
         display.flush().await.unwrap();
 
-        let i2c = display.release();
-
-        assert_eq!(i2c.writes[0].bytes[1], 0xAE);
-        assert_eq!(i2c.writes[3].bytes, Vec::from([0x00, 0x20, 0x00]));
-        assert_eq!(
-            i2c.writes[4].bytes,
-            Vec::from([0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x03])
-        );
-        assert_eq!(i2c.writes[5].bytes[0], 0x40);
-        assert_eq!(i2c.writes[5].bytes[4], 0x10);
+        display.release().done();
     })
 }
