@@ -92,3 +92,25 @@ Command and timing doc comments cite page numbers of the SSD1681 datasheet
 (Rev 0.13) and the GDEY0154D67 datasheet. The panel datasheet gives the init
 flow (p.31) but not every parameter value; the values chosen for those are
 documented next to the constants and need checking on hardware.
+
+## Cancellation
+
+The methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. A dropped call does not stop work the controller
+already started. Wait for BUSY to go low before the next command; the limits
+are the `Config` timeouts.
+
+| Method | Dropped after the work started |
+|---|---|
+| `full_refresh` | refresh runs on; wait for BUSY low, at most `full_refresh_timeout_ms` (typical 2 s) |
+| `partial_refresh` | refresh runs on; wait at most `partial_refresh_timeout_ms` (typical 0.26 s); previous-image RAM not updated |
+| `display_full` | RAM partly written, or refresh running; wait as `full_refresh`, call again |
+| `display_partial` | as `partial_refresh`; if dropped before the last write, `0x26` is stale: `write_previous_frame` |
+| `clear` | RAM fill or refresh running; wait for BUSY low (`command_timeout_ms` for a fill, `full_refresh_timeout_ms` for the refresh), call again |
+| `init`, `wake` | reset, RAM fill or LUT load running; wait for BUSY low (`command_timeout_ms`), call again |
+| `hardware_reset` | between low and high, RST stays low; drive it high |
+
+`write_frame`, `write_previous_frame`, `deep_sleep` and `write_command` start
+no controller work; a dropped RAM write leaves the RAM partly written, so
+call it again (each call resets the RAM cursor). Whether a reset aborts a
+running operation is not stated in the datasheets.

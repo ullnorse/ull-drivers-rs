@@ -23,6 +23,11 @@ where
     /// Pulses the hardware reset pin: low, wait, high, wait (panel datasheet
     /// p.31 step 2). This is also the only way out of deep sleep
     /// (SSD1681 p.23).
+    ///
+    /// # Cancellation
+    ///
+    /// A drop between `set_low` and `set_high` leaves RST low. Drive the pin high
+    /// yourself, or call this again.
     pub async fn hardware_reset(&mut self) -> Result<(), SPI::Error> {
         self.rst.set_low().map_err(|_| Error::Pin(Pin::Reset))?;
         self.delay.delay_ms(RESET_MS).await;
@@ -36,6 +41,14 @@ where
     ///
     /// The RAM fill overwrites the "previous image" RAM. After a deep sleep
     /// that kept RAM, use [`wake_async`](Self::wake_async) instead.
+    ///
+    /// # Cancellation
+    ///
+    /// The reset, software reset, RAM fill and LUT load each start controller work
+    /// that keeps BUSY high. A dropped call may leave one of them running. Wait for
+    /// BUSY to go low (at most `Config::command_timeout_ms`), then call `init` again; it starts with a
+    /// hardware reset. Whether a reset aborts running work is not stated in the
+    /// datasheets.
     pub async fn init(&mut self) -> Result<(), SPI::Error> {
         self.reset_and_configure().await?;
         self.write_command(CMD_AUTO_FILL_BW, &AUTO_FILL_WHITE)
@@ -52,12 +65,27 @@ where
     /// Use after [`deep_sleep_async`](Self::deep_sleep_async) with
     /// [`DeepSleepMode::Mode1`] to keep the previous image. Whether a hardware
     /// reset itself leaves RAM intact is not stated in either datasheet.
+    ///
+    /// # Cancellation
+    ///
+    /// The reset, software reset, RAM fill and LUT load each start controller work
+    /// that keeps BUSY high. A dropped call may leave one of them running. Wait for
+    /// BUSY to go low (at most `Config::command_timeout_ms`), then call `wake` again; it starts with a
+    /// hardware reset. Whether a reset aborts running work is not stated in the
+    /// datasheets.
     pub async fn wake(&mut self) -> Result<(), SPI::Error> {
         self.reset_and_configure().await?;
         self.load_lut().await
     }
 
     /// Sets both RAMs to white and runs a full refresh.
+    ///
+    /// # Cancellation
+    ///
+    /// A drop during either RAM fill leaves the fill running (BUSY high); a drop
+    /// after the refresh command leaves the refresh running. Wait for BUSY to go low:
+    /// `Config::command_timeout_ms` for a fill, `Config::full_refresh_timeout_ms` for
+    /// the refresh (typical 2 s). Then call `clear` again.
     pub async fn clear(&mut self) -> Result<(), SPI::Error> {
         self.write_command(CMD_AUTO_FILL_BW, &AUTO_FILL_WHITE)
             .await?;
@@ -87,6 +115,14 @@ where
     }
 
     /// Refreshes the panel with the full waveform (about 2 s, flickers).
+    ///
+    /// # Cancellation
+    ///
+    /// After the master activation command (`0x20`) the refresh runs on its own and
+    /// BUSY stays high. A dropped call leaves it running, with the result not
+    /// awaited. Wait for BUSY to go low, at most `Config::full_refresh_timeout_ms`
+    /// (typical 2 s). A drop before `0x20` leaves only the border and update-mode
+    /// commands sent; call `full_refresh` again.
     pub async fn full_refresh(&mut self) -> Result<(), SPI::Error> {
         self.write_command(CMD_BORDER, &BORDER_FULL_DATA).await?;
         self.write_command(CMD_DISPLAY_UPDATE_2, &UPDATE_FULL)
@@ -103,6 +139,16 @@ where
     /// `0x26`. After the refresh, write the new image to `0x26` as well
     /// ([`write_previous_frame_async`](Self::write_previous_frame_async)), or use
     /// [`display_partial_async`](Self::display_partial_async).
+    ///
+    /// # Cancellation
+    ///
+    /// After the master activation command (`0x20`) the refresh runs on its own and
+    /// BUSY stays high. A dropped call leaves it running, with the result not
+    /// awaited. Wait for BUSY to go low, at most `Config::partial_refresh_timeout_ms`
+    /// (typical 0.26 s). The previous-image RAM is not updated; write it with
+    /// `write_previous_frame` before the next partial refresh. A drop before `0x20`
+    /// leaves only the border and update-mode commands sent; call `partial_refresh`
+    /// again.
     pub async fn partial_refresh(&mut self) -> Result<(), SPI::Error> {
         self.write_command(CMD_BORDER, &BORDER_PARTIAL_DATA).await?;
         self.write_command(CMD_DISPLAY_UPDATE_2, &UPDATE_PARTIAL)
@@ -114,6 +160,12 @@ where
 
     /// Writes `frame` to both RAMs and runs a full refresh. Afterwards a
     /// partial refresh has a valid previous image.
+    ///
+    /// # Cancellation
+    ///
+    /// A drop during a RAM write leaves that RAM partly written. A drop after the
+    /// refresh command leaves the refresh running; wait for BUSY to go low, at most
+    /// `Config::full_refresh_timeout_ms`. Call `display_full` again.
     pub async fn display_full(&mut self, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
         self.write_frame(frame).await?;
         self.write_previous_frame(frame).await?;
@@ -125,6 +177,15 @@ where
     ///
     /// The panel datasheet recommends a full refresh after 5 consecutive
     /// partial refreshes (p.22, [`PARTIALS_BEFORE_FULL`](crate::PARTIALS_BEFORE_FULL)).
+    ///
+    /// # Cancellation
+    ///
+    /// A drop during the first RAM write leaves RAM `0x24` partly written. A drop
+    /// after the refresh command leaves the refresh running; wait for BUSY to go low,
+    /// at most `Config::partial_refresh_timeout_ms`. A drop before the final RAM write
+    /// leaves the previous-image RAM `0x26` stale, so the next partial refresh would
+    /// compare against the wrong image; call `write_previous_frame` with the same
+    /// frame.
     pub async fn display_partial(&mut self, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
         self.write_frame(frame).await?;
         self.partial_refresh().await?;
