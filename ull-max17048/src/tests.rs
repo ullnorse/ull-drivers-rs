@@ -1,190 +1,27 @@
-#![allow(dead_code)]
-
 extern crate std;
 
 use crate::*;
-use core::{
-    future::Future,
-    task::{Context, Poll, Waker},
-};
-use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
-use std::pin::pin;
+use embassy_futures::block_on;
+use embedded_hal_async::i2c::{ErrorKind, NoAcknowledgeSource};
+use embedded_hal_mock::eh1::i2c::{Mock as I2cMock, Transaction as I2cTx};
+use std::vec;
 use std::vec::Vec;
 
-// ---- bus mock (same approach as ull-sht3x) ----
+const ADDRESS: u8 = 0x36;
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-struct MockI2cError(ErrorKind);
-
-impl MockI2cError {
-    const fn other() -> Self {
-        Self(ErrorKind::Other)
-    }
-
-    const fn no_ack() -> Self {
-        Self(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address))
-    }
+/// One register read: write the register address, repeated start, read two bytes.
+fn reg_read(register: u8, value: u16) -> I2cTx {
+    I2cTx::write_read(ADDRESS, vec![register], word(value))
 }
 
-impl embedded_hal_async::i2c::Error for MockI2cError {
-    fn kind(&self) -> ErrorKind {
-        self.0
-    }
+/// One register write: register address then the word, MSB first.
+fn reg_write(register: u8, value: u16) -> I2cTx {
+    let [msb, lsb] = value.to_be_bytes();
+    I2cTx::write(ADDRESS, vec![register, msb, lsb])
 }
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-enum Event {
-    Write { address: u8, bytes: Vec<u8> },
-    Read { address: u8, len: usize },
-}
-
-#[derive(Debug)]
-enum ReadResponse {
-    Data(Vec<u8>),
-    Error(MockI2cError),
-}
-
-#[derive(Debug, Default)]
-struct MockI2c {
-    events: Vec<Event>,
-    reads: Vec<ReadResponse>,
-    fail_writes: bool,
-}
-
-#[allow(dead_code)]
-impl MockI2c {
-    fn new(reads: impl IntoIterator<Item = Vec<u8>>) -> Self {
-        Self {
-            events: Vec::new(),
-            reads: reads.into_iter().map(ReadResponse::Data).collect(),
-            fail_writes: false,
-        }
-    }
-
-    fn with_read_responses(reads: impl IntoIterator<Item = ReadResponse>) -> Self {
-        Self {
-            events: Vec::new(),
-            reads: reads.into_iter().collect(),
-            fail_writes: false,
-        }
-    }
-
-    fn failing_writes() -> Self {
-        Self {
-            fail_writes: true,
-            ..Self::default()
-        }
-    }
-
-    /// Only the write payloads, in order.
-    fn writes(&self) -> Vec<Vec<u8>> {
-        self.events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Write { bytes, .. } => Some(bytes.clone()),
-                Event::Read { .. } => None,
-            })
-            .collect()
-    }
-
-    fn run(&mut self, address: u8, op: MockOp<'_>) -> core::result::Result<(), MockI2cError> {
-        match op {
-            MockOp::Read(buffer) => {
-                self.events.push(Event::Read {
-                    address,
-                    len: buffer.len(),
-                });
-                match self.reads.remove(0) {
-                    ReadResponse::Data(read) => buffer.copy_from_slice(&read),
-                    ReadResponse::Error(error) => return Err(error),
-                }
-            }
-            MockOp::Write(bytes) => {
-                self.events.push(Event::Write {
-                    address,
-                    bytes: bytes.to_vec(),
-                });
-                if self.fail_writes {
-                    return Err(MockI2cError::other());
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-enum MockOp<'a> {
-    Read(&'a mut [u8]),
-    Write(&'a [u8]),
-}
-
-impl ErrorType for MockI2c {
-    type Error = MockI2cError;
-}
-
-impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
-    async fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [embedded_hal_async::i2c::Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                embedded_hal_async::i2c::Operation::Read(buffer) => {
-                    self.run(address, MockOp::Read(buffer))?
-                }
-                embedded_hal_async::i2c::Operation::Write(bytes) => {
-                    self.run(address, MockOp::Write(bytes))?
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-struct MockDelay {
-    delayed_ms: Vec<u32>,
-}
-
-impl embedded_hal_async::delay::DelayNs for MockDelay {
-    async fn delay_ns(&mut self, _ns: u32) {}
-
-    async fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let mut future = pin!(future);
-
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(output) => return output,
-            Poll::Pending => core::hint::spin_loop(),
-        }
-    }
-}
-// ---- end mock ----
 
 fn word(value: u16) -> Vec<u8> {
     Vec::from(value.to_be_bytes())
-}
-
-fn write_event(bytes: &[u8]) -> Event {
-    Event::Write {
-        address: 0x36,
-        bytes: Vec::from(bytes),
-    }
-}
-
-fn read_event() -> Event {
-    Event::Read {
-        address: 0x36,
-        len: 2,
-    }
 }
 
 #[test]
@@ -222,93 +59,78 @@ fn charge_rate_conversion_is_signed() {
 
 #[test]
 fn reads_use_one_write_read_transaction() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0xB900)]));
-        assert_eq!(gauge.vcell_raw().await.unwrap(), 0xB900);
-        assert_eq!(
-            gauge.release().events,
-            Vec::from([write_event(&[0x02]), read_event()])
-        );
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[reg_read(0x02, 0xB900)]));
+
+    assert_eq!(block_on(gauge.vcell_raw()).unwrap(), 0xB900);
+    gauge.release().done();
 }
 
 #[test]
 fn reads_converted_values_from_the_right_registers() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([
-            word(0xB900),
-            word(0xB900),
-            word(0x3200),
-            word(0x3200),
-            word(0xFFFF),
-            word(0x0012),
-        ]));
-        assert_eq!(gauge.vcell_microvolts().await.unwrap(), 3_700_000);
-        assert_eq!(gauge.vcell_millivolts().await.unwrap(), 3_700);
-        assert_eq!(gauge.soc_hundredths().await.unwrap(), 5000);
-        assert!((gauge.soc_percent().await.unwrap() - 50.0).abs() < 1e-4);
-        assert_eq!(
-            gauge.charge_rate_milli_percent_per_hour().await.unwrap(),
-            -208
-        );
-        assert_eq!(gauge.version().await.unwrap(), 0x0012);
-        assert_eq!(
-            gauge.release().writes(),
-            Vec::from([
-                Vec::from([0x02]),
-                Vec::from([0x02]),
-                Vec::from([0x04]),
-                Vec::from([0x04]),
-                Vec::from([0x16]),
-                Vec::from([0x08]),
-            ])
-        );
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x02, 0xB900),
+        reg_read(0x02, 0xB900),
+        reg_read(0x04, 0x3200),
+        reg_read(0x04, 0x3200),
+        reg_read(0x16, 0xFFFF),
+        reg_read(0x08, 0x0012),
+    ]));
+
+    assert_eq!(block_on(gauge.vcell_microvolts()).unwrap(), 3_700_000);
+    assert_eq!(block_on(gauge.vcell_millivolts()).unwrap(), 3_700);
+    assert_eq!(block_on(gauge.soc_hundredths()).unwrap(), 5000);
+    assert!((block_on(gauge.soc_percent()).unwrap() - 50.0).abs() < 1e-4);
+    assert_eq!(
+        block_on(gauge.charge_rate_milli_percent_per_hour()).unwrap(),
+        -208
+    );
+    assert_eq!(block_on(gauge.version()).unwrap(), 0x0012);
+    gauge.release().done();
 }
 
 #[test]
 fn float_conversions() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0xB900), word(0x0100)]));
-        assert!((gauge.vcell_volts().await.unwrap() - 3.7).abs() < 1e-4);
-        assert!((gauge.charge_rate_percent_per_hour().await.unwrap() - 53.248).abs() < 1e-3);
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x02, 0xB900),
+        reg_read(0x16, 0x0100),
+    ]));
+
+    assert!((block_on(gauge.vcell_volts()).unwrap() - 3.7).abs() < 1e-4);
+    assert!((block_on(gauge.charge_rate_percent_per_hour()).unwrap() - 53.248).abs() < 1e-3);
+    gauge.release().done();
 }
 
 #[test]
 fn low_soc_threshold_preserves_other_config_bits() {
-    block_on(async {
-        // Reset value 0x971C has ATHD = 0x1C (4 %). 10 % -> ATHD = 22 = 0x16.
-        let mut gauge = Max17048::new(MockI2c::new([word(0x971C)]));
-        gauge.set_low_soc_threshold(10).await.unwrap();
-        assert_eq!(
-            gauge.release().writes(),
-            Vec::from([Vec::from([0x0C]), Vec::from([0x0C, 0x97, 0x16])])
-        );
-    })
+    // Reset value 0x971C has ATHD = 0x1C (4 %). 10 % -> ATHD = 22 = 0x16.
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x0C, 0x971C),
+        reg_write(0x0C, 0x9716),
+    ]));
+
+    block_on(gauge.set_low_soc_threshold(10)).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn low_soc_threshold_limits() {
-    block_on(async {
-        for (percent, athd) in [(1u8, 0x1Fu8), (32, 0x00)] {
-            let mut gauge = Max17048::new(MockI2c::new([word(0x971C)]));
-            gauge.set_low_soc_threshold(percent).await.unwrap();
-            assert_eq!(
-                gauge.release().writes()[1],
-                Vec::from([0x0C, 0x97, athd]),
-                "{percent}"
-            );
-        }
-        for percent in [0u8, 33, 255] {
-            let mut gauge = Max17048::new(MockI2c::default());
-            assert_eq!(
-                gauge.set_low_soc_threshold(percent).await,
-                Err(Error::InvalidThreshold)
-            );
-            assert!(gauge.release().events.is_empty());
-        }
-    })
+    for (percent, athd) in [(1u8, 0x1Fu8), (32, 0x00)] {
+        let mut gauge = Max17048::new(I2cMock::new(&[
+            reg_read(0x0C, 0x971C),
+            reg_write(0x0C, 0x9700 | u16::from(athd)),
+        ]));
+        block_on(gauge.set_low_soc_threshold(percent)).unwrap();
+        gauge.release().done();
+    }
+    for percent in [0u8, 33, 255] {
+        // No bus traffic at all for an out-of-range value.
+        let mut gauge = Max17048::new(I2cMock::new(&[]));
+        assert_eq!(
+            block_on(gauge.set_low_soc_threshold(percent)),
+            Err(Error::InvalidThreshold)
+        );
+        gauge.release().done();
+    }
 }
 
 #[test]
@@ -324,78 +146,71 @@ fn config_decoding() {
 
 #[test]
 fn soc_change_alert_toggles_alsc_only() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x971C), word(0x975C)]));
-        gauge.set_soc_change_alert(true).await.unwrap();
-        gauge.set_soc_change_alert(false).await.unwrap();
-        let writes = gauge.release().writes();
-        assert_eq!(writes[1], Vec::from([0x0C, 0x97, 0x5C]));
-        assert_eq!(writes[3], Vec::from([0x0C, 0x97, 0x1C]));
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x0C, 0x971C),
+        reg_write(0x0C, 0x975C),
+        reg_read(0x0C, 0x975C),
+        reg_write(0x0C, 0x971C),
+    ]));
+
+    block_on(gauge.set_soc_change_alert(true)).unwrap();
+    block_on(gauge.set_soc_change_alert(false)).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn voltage_alert_encodes_20mv_units() {
-    block_on(async {
-        // 3000 mV -> 150 = 0x96, 4200 mV -> 210 = 0xD2.
-        let mut gauge = Max17048::new(MockI2c::default());
-        gauge
-            .set_voltage_alert(VoltageAlert {
-                min_mv: 3000,
-                max_mv: 4200,
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            gauge.release().writes(),
-            Vec::from([Vec::from([0x14, 0x96, 0xD2])])
-        );
-    })
+    // 3000 mV -> 150 = 0x96, 4200 mV -> 210 = 0xD2.
+    let mut gauge = Max17048::new(I2cMock::new(&[reg_write(0x14, 0x96D2)]));
+
+    block_on(gauge.set_voltage_alert(VoltageAlert {
+        min_mv: 3000,
+        max_mv: 4200,
+    }))
+    .unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn voltage_alert_truncates_and_limits() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::default());
-        gauge
-            .set_voltage_alert(VoltageAlert {
-                min_mv: 3019,
-                max_mv: 5100,
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            gauge.release().writes(),
-            Vec::from([Vec::from([0x14, 0x96, 0xFF])])
-        );
+    let mut gauge = Max17048::new(I2cMock::new(&[reg_write(0x14, 0x96FF)]));
+    block_on(gauge.set_voltage_alert(VoltageAlert {
+        min_mv: 3019,
+        max_mv: 5100,
+    }))
+    .unwrap();
+    gauge.release().done();
 
-        let mut gauge = Max17048::new(MockI2c::default());
-        assert_eq!(
-            gauge
-                .set_voltage_alert(VoltageAlert {
-                    min_mv: 0,
-                    max_mv: 5120
-                })
-                .await,
-            Err(Error::InvalidThreshold)
-        );
-        assert!(gauge.release().events.is_empty());
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[]));
+    assert_eq!(
+        block_on(gauge.set_voltage_alert(VoltageAlert {
+            min_mv: 0,
+            max_mv: 5120
+        })),
+        Err(Error::InvalidThreshold)
+    );
+    gauge.release().done();
 }
 
 #[test]
 fn voltage_alert_reads_back_and_disabled_matches_reset_value() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x96D2), word(0x00FF)]));
-        assert_eq!(
-            gauge.voltage_alert().await.unwrap(),
-            VoltageAlert {
-                min_mv: 3000,
-                max_mv: 4200
-            }
-        );
-        assert_eq!(gauge.voltage_alert().await.unwrap(), VoltageAlert::DISABLED);
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x14, 0x96D2),
+        reg_read(0x14, 0x00FF),
+    ]));
+
+    assert_eq!(
+        block_on(gauge.voltage_alert()).unwrap(),
+        VoltageAlert {
+            min_mv: 3000,
+            max_mv: 4200
+        }
+    );
+    assert_eq!(
+        block_on(gauge.voltage_alert()).unwrap(),
+        VoltageAlert::DISABLED
+    );
+    gauge.release().done();
 }
 
 #[test]
@@ -419,167 +234,181 @@ fn status_decoding() {
 
 #[test]
 fn clear_alert_clears_flags_then_config_alrt_and_returns_pending_status() {
-    block_on(async {
-        // STATUS: EnVR + HD + VL + RI (+ junk in the don't-care low byte).
-        // CONFIG: reset value with ALRT (bit 5) set.
-        let mut gauge = Max17048::new(MockI2c::new([word(0x55AA), word(0x973C)]));
-        let pending = gauge.clear_alert().await.unwrap();
-        assert!(pending.soc_low() && pending.voltage_low());
-        assert_eq!(
-            gauge.release().events,
-            Vec::from([
-                write_event(&[0x1A]),
-                read_event(),
-                // HD and VL cleared, EnVR and RI preserved, low byte zeroed.
-                write_event(&[0x1A, 0x41, 0x00]),
-                write_event(&[0x0C]),
-                read_event(),
-                // Only ALRT cleared; RCOMP and ATHD untouched.
-                write_event(&[0x0C, 0x97, 0x1C]),
-            ])
-        );
-    })
+    // STATUS: EnVR + HD + VL + RI (+ junk in the don't-care low byte).
+    // CONFIG: reset value with ALRT (bit 5) set.
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x1A, 0x55AA),
+        // HD and VL cleared, EnVR and RI preserved, low byte zeroed.
+        reg_write(0x1A, 0x4100),
+        reg_read(0x0C, 0x973C),
+        // Only ALRT cleared; RCOMP and ATHD untouched.
+        reg_write(0x0C, 0x971C),
+    ]));
+
+    let pending = block_on(gauge.clear_alert()).unwrap();
+
+    assert!(pending.soc_low() && pending.voltage_low());
+    gauge.release().done();
 }
 
 #[test]
 fn clear_alert_clears_every_alert_flag() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x7F00), word(0x973C)]));
-        gauge.clear_alert().await.unwrap();
-        assert_eq!(gauge.release().writes()[1], Vec::from([0x1A, 0x41, 0x00]));
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x1A, 0x7F00),
+        reg_write(0x1A, 0x4100),
+        reg_read(0x0C, 0x973C),
+        reg_write(0x0C, 0x971C),
+    ]));
+
+    block_on(gauge.clear_alert()).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn clear_alert_still_clears_config_alrt_when_status_is_empty() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x0000), word(0x973C)]));
-        let pending = gauge.clear_alert().await.unwrap();
-        assert!(!pending.any_alert());
-        assert_eq!(gauge.release().writes()[3], Vec::from([0x0C, 0x97, 0x1C]));
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x1A, 0x0000),
+        reg_write(0x1A, 0x0000),
+        reg_read(0x0C, 0x973C),
+        reg_write(0x0C, 0x971C),
+    ]));
+
+    let pending = block_on(gauge.clear_alert()).unwrap();
+
+    assert!(!pending.any_alert());
+    gauge.release().done();
 }
 
 #[test]
 fn clear_alert_preserves_sleep_and_alsc() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x0200), word(0x97FC)]));
-        gauge.clear_alert().await.unwrap();
-        assert_eq!(gauge.release().writes()[3], Vec::from([0x0C, 0x97, 0xDC]));
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x1A, 0x0200),
+        reg_write(0x1A, 0x0000),
+        reg_read(0x0C, 0x97FC),
+        reg_write(0x0C, 0x97DC),
+    ]));
+
+    block_on(gauge.clear_alert()).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn clear_alert_stops_on_bus_error() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::with_read_responses([ReadResponse::Error(
-            MockI2cError::no_ack(),
-        )]));
-        assert_eq!(
-            gauge.clear_alert().await,
-            Err(Error::Bus(MockI2cError::no_ack()))
-        );
-        assert_eq!(gauge.release().writes(), Vec::from([Vec::from([0x1A])]));
-    })
+    // The failed STATUS read ends the sequence: nothing is written.
+    let mut gauge = Max17048::new(I2cMock::new(&[I2cTx::write_read(
+        ADDRESS,
+        vec![0x1A],
+        vec![0, 0],
+    )
+    .with_error(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address))]));
+
+    assert_eq!(
+        block_on(gauge.clear_alert()),
+        Err(Error::Bus(ErrorKind::NoAcknowledge(
+            NoAcknowledgeSource::Address
+        )))
+    );
+    gauge.release().done();
 }
 
 #[test]
 fn clear_reset_indicator_only_clears_ri() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x4F00)]));
-        gauge.clear_reset_indicator().await.unwrap();
-        assert_eq!(gauge.release().writes()[1], Vec::from([0x1A, 0x4E, 0x00]));
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x1A, 0x4F00),
+        reg_write(0x1A, 0x4E00),
+    ]));
+
+    block_on(gauge.clear_reset_indicator()).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn alert_asserted_reads_config_alrt() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x973C), word(0x971C)]));
-        assert!(gauge.alert_asserted().await.unwrap());
-        assert!(!gauge.alert_asserted().await.unwrap());
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x0C, 0x973C),
+        reg_read(0x0C, 0x971C),
+    ]));
+
+    assert!(block_on(gauge.alert_asserted()).unwrap());
+    assert!(!block_on(gauge.alert_asserted()).unwrap());
+    gauge.release().done();
 }
 
 #[test]
 fn hibernate_control_writes_hibrt() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::default());
-        gauge.enter_hibernate().await.unwrap();
-        gauge.exit_hibernate().await.unwrap();
-        gauge.set_auto_hibernate().await.unwrap();
-        assert_eq!(
-            gauge.release().writes(),
-            Vec::from([
-                Vec::from([0x0A, 0xFF, 0xFF]),
-                Vec::from([0x0A, 0x00, 0x00]),
-                Vec::from([0x0A, 0x80, 0x30]),
-            ])
-        );
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_write(0x0A, 0xFFFF),
+        reg_write(0x0A, 0x0000),
+        reg_write(0x0A, 0x8030),
+    ]));
+
+    block_on(gauge.enter_hibernate()).unwrap();
+    block_on(gauge.exit_hibernate()).unwrap();
+    block_on(gauge.set_auto_hibernate()).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn hibernate_status_reads_mode_hibstat() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x1000), word(0x0000)]));
-        assert!(gauge.is_hibernating().await.unwrap());
-        assert!(!gauge.is_hibernating().await.unwrap());
-        assert_eq!(gauge.release().writes()[0], Vec::from([0x06]));
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x06, 0x1000),
+        reg_read(0x06, 0x0000),
+    ]));
+
+    assert!(block_on(gauge.is_hibernating()).unwrap());
+    assert!(!block_on(gauge.is_hibernating()).unwrap());
+    gauge.release().done();
 }
 
 #[test]
 fn sleep_sets_ensleep_then_config_sleep_and_wake_clears_it() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x971C), word(0x979C)]));
-        gauge.enter_sleep().await.unwrap();
-        gauge.wake().await.unwrap();
-        assert_eq!(
-            gauge.release().writes(),
-            Vec::from([
-                Vec::from([0x06, 0x20, 0x00]),
-                Vec::from([0x0C]),
-                Vec::from([0x0C, 0x97, 0x9C]),
-                Vec::from([0x0C]),
-                Vec::from([0x0C, 0x97, 0x1C]),
-            ])
-        );
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_write(0x06, 0x2000),
+        reg_read(0x0C, 0x971C),
+        reg_write(0x0C, 0x979C),
+        reg_read(0x0C, 0x979C),
+        reg_write(0x0C, 0x971C),
+    ]));
+
+    block_on(gauge.enter_sleep()).unwrap();
+    block_on(gauge.wake()).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn raw_register_access() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::new([word(0x1234)]));
-        assert_eq!(gauge.read_register(0x40).await.unwrap(), 0x1234);
-        gauge.write_register(0xFE, 0x5400).await.unwrap();
-        assert_eq!(
-            gauge.release().writes(),
-            Vec::from([Vec::from([0x40]), Vec::from([0xFE, 0x54, 0x00])])
-        );
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_read(0x40, 0x1234),
+        reg_write(0xFE, 0x5400),
+    ]));
+
+    assert_eq!(block_on(gauge.read_register(0x40)).unwrap(), 0x1234);
+    block_on(gauge.write_register(0xFE, 0x5400)).unwrap();
+    gauge.release().done();
 }
 
 #[test]
 fn bus_errors_propagate() {
-    block_on(async {
-        let mut gauge = Max17048::new(MockI2c::failing_writes());
-        assert_eq!(
-            gauge.vcell_raw().await,
-            Err(Error::Bus(MockI2cError::other()))
-        );
-        assert_eq!(
-            gauge.write_register(0x0C, 0).await,
-            Err(Error::Bus(MockI2cError::other()))
-        );
-    })
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        I2cTx::write_read(ADDRESS, vec![0x02], vec![0, 0]).with_error(ErrorKind::Other),
+        reg_write(0x0C, 0).with_error(ErrorKind::Other),
+    ]));
+
+    assert_eq!(
+        block_on(gauge.vcell_raw()),
+        Err(Error::Bus(ErrorKind::Other))
+    );
+    assert_eq!(
+        block_on(gauge.write_register(0x0C, 0)),
+        Err(Error::Bus(ErrorKind::Other))
+    );
+    gauge.release().done();
 }
 
 #[test]
 fn formats_errors_for_logs() {
     assert_eq!(
-        std::format!("{}", Error::<MockI2cError>::InvalidThreshold),
+        std::format!("{}", Error::<ErrorKind>::InvalidThreshold),
         "threshold out of range"
     );
 }
@@ -588,5 +417,5 @@ fn assert_send<T: Send>() {}
 
 #[test]
 fn driver_is_send_when_i2c_is_send() {
-    assert_send::<Max17048<MockI2c>>();
+    assert_send::<Max17048<I2cMock>>();
 }

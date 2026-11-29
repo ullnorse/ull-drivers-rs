@@ -202,7 +202,9 @@ name = "ull-max17048"
 version = "0.1.0"
 dependencies = [
  "defmt",
+ "embassy-futures",
  "embedded-hal-async",
+ "embedded-hal-mock",
 ]
 
 [[package]]
