@@ -1,198 +1,25 @@
-#![allow(dead_code)]
-
 extern crate std;
 
 use crate::*;
-use core::{
-    future::Future,
-    task::{Context, Poll, Waker},
-};
-use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
-use std::pin::pin;
-use std::vec::Vec;
+use embassy_futures::block_on;
+use embedded_hal_async::i2c::{ErrorKind, NoAcknowledgeSource};
+use embedded_hal_mock::eh1::delay::{CheckedDelay, NoopDelay, Transaction as DelayTx};
+use embedded_hal_mock::eh1::i2c::{Mock as I2cMock, Transaction as I2cTx};
+use std::vec;
 
-// ---- bus mock (same approach as ull-sht3x) ----
+const ADDRESS: u8 = 0x46;
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-struct MockI2cError(ErrorKind);
-
-impl MockI2cError {
-    const fn other() -> Self {
-        Self(ErrorKind::Other)
-    }
-
-    const fn no_ack() -> Self {
-        Self(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address))
-    }
+/// Register read: write the register address, repeated start, read the bytes.
+fn read_regs(register: u8, data: &[u8]) -> I2cTx {
+    I2cTx::write_read(ADDRESS, vec![register], data.to_vec())
 }
 
-impl embedded_hal_async::i2c::Error for MockI2cError {
-    fn kind(&self) -> ErrorKind {
-        self.0
-    }
+/// Single register write.
+fn write_reg(register: u8, value: u8) -> I2cTx {
+    I2cTx::write(ADDRESS, vec![register, value])
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-enum Event {
-    Write { address: u8, bytes: Vec<u8> },
-    Read { address: u8, len: usize },
-}
-
-#[derive(Debug)]
-enum ReadResponse {
-    Data(Vec<u8>),
-    Error(MockI2cError),
-}
-
-#[derive(Debug, Default)]
-struct MockI2c {
-    events: Vec<Event>,
-    reads: Vec<ReadResponse>,
-    write_error: Option<MockI2cError>,
-}
-
-#[allow(dead_code)]
-impl MockI2c {
-    fn new(reads: impl IntoIterator<Item = Vec<u8>>) -> Self {
-        Self {
-            events: Vec::new(),
-            reads: reads.into_iter().map(ReadResponse::Data).collect(),
-            write_error: None,
-        }
-    }
-
-    fn with_read_responses(reads: impl IntoIterator<Item = ReadResponse>) -> Self {
-        Self {
-            events: Vec::new(),
-            reads: reads.into_iter().collect(),
-            write_error: None,
-        }
-    }
-
-    fn failing_writes() -> Self {
-        Self {
-            write_error: Some(MockI2cError::other()),
-            ..Self::default()
-        }
-    }
-
-    fn nacking_writes() -> Self {
-        Self {
-            write_error: Some(MockI2cError(ErrorKind::NoAcknowledge(
-                NoAcknowledgeSource::Data,
-            ))),
-            ..Self::default()
-        }
-    }
-
-    /// Only the write payloads, in order.
-    fn writes(&self) -> Vec<Vec<u8>> {
-        self.events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Write { bytes, .. } => Some(bytes.clone()),
-                Event::Read { .. } => None,
-            })
-            .collect()
-    }
-
-    fn run(&mut self, address: u8, op: MockOp<'_>) -> core::result::Result<(), MockI2cError> {
-        match op {
-            MockOp::Read(buffer) => {
-                self.events.push(Event::Read {
-                    address,
-                    len: buffer.len(),
-                });
-                match self.reads.remove(0) {
-                    ReadResponse::Data(read) => buffer.copy_from_slice(&read),
-                    ReadResponse::Error(error) => return Err(error),
-                }
-            }
-            MockOp::Write(bytes) => {
-                self.events.push(Event::Write {
-                    address,
-                    bytes: bytes.to_vec(),
-                });
-                if let Some(error) = self.write_error {
-                    return Err(error);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-enum MockOp<'a> {
-    Read(&'a mut [u8]),
-    Write(&'a [u8]),
-}
-
-impl ErrorType for MockI2c {
-    type Error = MockI2cError;
-}
-
-impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
-    async fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [embedded_hal_async::i2c::Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                embedded_hal_async::i2c::Operation::Read(buffer) => {
-                    self.run(address, MockOp::Read(buffer))?
-                }
-                embedded_hal_async::i2c::Operation::Write(bytes) => {
-                    self.run(address, MockOp::Write(bytes))?
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-struct MockDelay {
-    delayed_ms: Vec<u32>,
-}
-
-impl embedded_hal_async::delay::DelayNs for MockDelay {
-    async fn delay_ns(&mut self, _ns: u32) {}
-
-    async fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let mut future = pin!(future);
-
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(output) => return output,
-            Poll::Pending => core::hint::spin_loop(),
-        }
-    }
-}
-// ---- end mock ----
-
-fn write_event(bytes: &[u8]) -> Event {
-    Event::Write {
-        address: 0x46,
-        bytes: Vec::from(bytes),
-    }
-}
-
-fn read_event(len: usize) -> Event {
-    Event::Read { address: 0x46, len }
-}
-
-/// Registers read: one request write followed by a read of `len` bytes.
-fn read_events(register: u8, len: usize) -> [Event; 2] {
-    [write_event(&[register]), read_event(len)]
-}
+const NACK: ErrorKind = ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address);
 
 #[test]
 fn addresses() {
@@ -393,377 +220,368 @@ fn temperature_is_sign_extended() {
 
 #[test]
 fn chip_id_reads_register_0x01() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x50])]));
-        assert_eq!(sensor.chip_id().await.unwrap(), 0x50);
-        assert_eq!(sensor.release().events, Vec::from(read_events(0x01, 1)));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[read_regs(0x01, &[0x50])]));
+
+    assert_eq!(block_on(sensor.chip_id()).unwrap(), 0x50);
+    sensor.release().done();
 }
 
 #[test]
 fn check_chip_id_rejects_other_ids() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x50]), Vec::from([0x51])]));
-        assert_eq!(sensor.check_chip_id().await, Ok(()));
-        assert_eq!(
-            sensor.check_chip_id().await,
-            Err(Error::UnexpectedChipId(0x51))
-        );
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        read_regs(0x01, &[0x50]),
+        read_regs(0x01, &[0x51]),
+    ]));
+
+    assert_eq!(block_on(sensor.check_chip_id()), Ok(()));
+    assert_eq!(
+        block_on(sensor.check_chip_id()),
+        Err(Error::UnexpectedChipId(0x51))
+    );
+    sensor.release().done();
 }
 
 #[test]
 fn soft_reset_writes_cmd_and_waits() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::default());
-        let mut delay = MockDelay::default();
-        sensor.soft_reset(&mut delay).await.unwrap();
-        assert_eq!(
-            sensor.release().writes(),
-            Vec::from([Vec::from([0x7E, 0xB6])])
-        );
-        assert_eq!(delay.delayed_ms, Vec::from([2]));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[write_reg(0x7E, 0xB6)]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(2)]);
+
+    block_on(sensor.soft_reset(&mut delay)).unwrap();
+
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn soft_reset_tolerates_the_missing_ack() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::nacking_writes());
-        let mut delay = MockDelay::default();
-        assert_eq!(sensor.soft_reset(&mut delay).await, Ok(()));
-        assert_eq!(delay.delayed_ms, Vec::from([2]));
+    let mut sensor = Bmp580::new(I2cMock::new(&[write_reg(0x7E, 0xB6).with_error(NACK)]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(2)]);
+    assert_eq!(block_on(sensor.soft_reset(&mut delay)), Ok(()));
+    sensor.release().done();
+    delay.done();
 
-        let mut sensor = Bmp580::new(MockI2c::failing_writes());
-        assert_eq!(
-            sensor.soft_reset(&mut MockDelay::default()).await,
-            Err(Error::Bus(MockI2cError::other()))
-        );
-    })
+    // Any other bus error is reported and the driver does not wait.
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        write_reg(0x7E, 0xB6).with_error(ErrorKind::Other)
+    ]));
+    let mut delay = CheckedDelay::new(&[]);
+    assert_eq!(
+        block_on(sensor.soft_reset(&mut delay)),
+        Err(Error::Bus(ErrorKind::Other))
+    );
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn init_runs_the_post_power_up_checks() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([
-            Vec::from([0x50]),
-            Vec::from([0x02]),
-            Vec::from([0x10]),
-        ]));
-        let mut delay = MockDelay::default();
-        sensor.init(&mut delay).await.unwrap();
-        let mut expected = Vec::from([write_event(&[0x7E, 0xB6])]);
-        expected.extend(read_events(0x01, 1));
-        expected.extend(read_events(0x28, 1));
-        expected.extend(read_events(0x27, 1));
-        assert_eq!(sensor.release().events, expected);
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        write_reg(0x7E, 0xB6),
+        read_regs(0x01, &[0x50]),
+        read_regs(0x28, &[0x02]),
+        read_regs(0x27, &[0x10]),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(2)]);
+
+    block_on(sensor.init(&mut delay)).unwrap();
+
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn init_reports_nvm_problems_and_wrong_chip() {
-    block_on(async {
-        for status in [0x00, 0x04, 0x06] {
-            let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x50]), Vec::from([status])]));
-            assert_eq!(
-                sensor.init(&mut MockDelay::default()).await,
-                Err(Error::Nvm),
-                "{status:#x}"
-            );
-        }
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x00])]));
+    for status in [0x00, 0x04, 0x06] {
+        let mut sensor = Bmp580::new(I2cMock::new(&[
+            write_reg(0x7E, 0xB6),
+            read_regs(0x01, &[0x50]),
+            read_regs(0x28, &[status]),
+        ]));
         assert_eq!(
-            sensor.init(&mut MockDelay::default()).await,
-            Err(Error::UnexpectedChipId(0))
+            block_on(sensor.init(&mut NoopDelay::new())),
+            Err(Error::Nvm),
+            "{status:#x}"
         );
-    })
+        sensor.release().done();
+    }
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        write_reg(0x7E, 0xB6),
+        read_regs(0x01, &[0x00]),
+    ]));
+    assert_eq!(
+        block_on(sensor.init(&mut NoopDelay::new())),
+        Err(Error::UnexpectedChipId(0))
+    );
+    sensor.release().done();
 }
 
 #[test]
 fn power_mode_reads_the_actual_mode() {
-    block_on(async {
-        for (register, mode) in [
-            (0x70, PowerMode::Standby),
-            (0x71, PowerMode::Normal),
-            (0x72, PowerMode::Forced),
-            (0xF3, PowerMode::Continuous),
-        ] {
-            let mut sensor = Bmp580::new(MockI2c::new([Vec::from([register])]));
-            assert_eq!(sensor.power_mode().await.unwrap(), mode);
-        }
-    })
+    for (register, mode) in [
+        (0x70, PowerMode::Standby),
+        (0x71, PowerMode::Normal),
+        (0x72, PowerMode::Forced),
+        (0xF3, PowerMode::Continuous),
+    ] {
+        let mut sensor = Bmp580::new(I2cMock::new(&[read_regs(0x37, &[register])]));
+        assert_eq!(block_on(sensor.power_mode()).unwrap(), mode);
+        sensor.release().done();
+    }
 }
 
 #[test]
 fn set_power_mode_writes() {
-    block_on(async {
-        for (before, mode, after) in [
-            (0x70, PowerMode::Normal, 0x71),
-            (0xF0, PowerMode::Forced, 0xF2),
-            (0x70, PowerMode::Continuous, 0x73),
-            (0x73, PowerMode::Standby, 0x70),
-        ] {
-            let mut sensor = Bmp580::new(MockI2c::new([Vec::from([before])]));
-            sensor.set_power_mode(mode).await.unwrap();
-            assert_eq!(
-                sensor.release().writes(),
-                Vec::from([Vec::from([0x37]), Vec::from([0x37, after])])
-            );
-        }
-    })
+    for (before, mode, after) in [
+        (0x70, PowerMode::Normal, 0x71),
+        (0xF0, PowerMode::Forced, 0xF2),
+        (0x70, PowerMode::Continuous, 0x73),
+        (0x73, PowerMode::Standby, 0x70),
+    ] {
+        let mut sensor = Bmp580::new(I2cMock::new(&[
+            read_regs(0x37, &[before]),
+            write_reg(0x37, after),
+        ]));
+        block_on(sensor.set_power_mode(mode)).unwrap();
+        sensor.release().done();
+    }
 }
 
 #[test]
 fn set_standby_waits_for_transition() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x71])]));
-        let mut delay = MockDelay::default();
-        sensor.set_standby(&mut delay).await.unwrap();
-        assert_eq!(delay.delayed_ms, Vec::from([3]));
-        assert_eq!(sensor.release().writes()[1], Vec::from([0x37, 0x70]));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        read_regs(0x37, &[0x71]),
+        write_reg(0x37, 0x70),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(3)]);
+
+    block_on(sensor.set_standby(&mut delay)).unwrap();
+
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn configure_from_standby_writes_iir_osr_odr_in_order() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x70])]));
-        let mut delay = MockDelay::default();
-        sensor
-            .configure(&mut delay, &Config::default())
-            .await
-            .unwrap();
-        assert_eq!(
-            sensor.release().writes(),
-            Vec::from([
-                Vec::from([0x37]),
-                Vec::from([0x31, 0x00]),
-                Vec::from([0x36, 0x50]),
-                Vec::from([0x37, 0x70]),
-            ])
-        );
-        assert!(delay.delayed_ms.is_empty());
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        read_regs(0x37, &[0x70]),
+        write_reg(0x31, 0x00),
+        write_reg(0x36, 0x50),
+        write_reg(0x37, 0x70),
+    ]));
+    // Already in standby: no wait.
+    let mut delay = CheckedDelay::new(&[]);
+
+    block_on(sensor.configure(&mut delay, &Config::default())).unwrap();
+
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn configure_leaves_other_modes_via_standby_first() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x71]), Vec::from([0x71])]));
-        let mut delay = MockDelay::default();
-        let config = Config {
-            odr: OutputDataRate::Hz10,
-            iir: IirFilter::Coeff3,
-            ..Config::default()
-        };
-        sensor.configure(&mut delay, &config).await.unwrap();
-        assert_eq!(
-            sensor.release().writes(),
-            Vec::from([
-                Vec::from([0x37]),
-                Vec::from([0x37]),
-                Vec::from([0x37, 0x70]),
-                Vec::from([0x31, 0x12]),
-                Vec::from([0x36, 0x50]),
-                Vec::from([0x37, 0x5C]),
-            ])
-        );
-        assert_eq!(delay.delayed_ms, Vec::from([3]));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        // power_mode, then set_standby's read-modify-write of ODR_CONFIG.
+        read_regs(0x37, &[0x71]),
+        read_regs(0x37, &[0x71]),
+        write_reg(0x37, 0x70),
+        write_reg(0x31, 0x12),
+        write_reg(0x36, 0x50),
+        write_reg(0x37, 0x5C),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(3)]);
+    let config = Config {
+        odr: OutputDataRate::Hz10,
+        iir: IirFilter::Coeff3,
+        ..Config::default()
+    };
+
+    block_on(sensor.configure(&mut delay, &config)).unwrap();
+
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn measure_forced_from_standby() {
-    block_on(async {
-        let data = Vec::from([0x00, 0x00, 0x19, 0x40, 0xF3, 0x62]);
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x50, 0x70]), data]));
-        let mut delay = MockDelay::default();
-        let raw = sensor.measure_forced(&mut delay).await.unwrap();
-        assert_eq!(raw.to_fixed_point().temperature_millicelsius, 25_000);
-        assert_eq!(delay.delayed_ms, Vec::from([9]));
-        let mut expected = Vec::from(read_events(0x36, 2));
-        expected.push(write_event(&[0x37, 0x72]));
-        expected.extend(read_events(0x1D, 6));
-        assert_eq!(sensor.release().events, expected);
-    })
+    let data = [0x00, 0x00, 0x19, 0x40, 0xF3, 0x62];
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        read_regs(0x36, &[0x50, 0x70]),
+        write_reg(0x37, 0x72),
+        read_regs(0x1D, &data),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(9)]);
+
+    let raw = block_on(sensor.measure_forced(&mut delay)).unwrap();
+
+    assert_eq!(raw.to_fixed_point().temperature_millicelsius, 25_000);
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn measure_forced_goes_through_standby_and_keeps_odr_bits() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x7F, 0xF1]), Vec::from([0; 6])]));
-        let mut delay = MockDelay::default();
-        sensor.measure_forced(&mut delay).await.unwrap();
-        assert_eq!(delay.delayed_ms, Vec::from([3, 111]));
-        assert_eq!(
-            sensor.release().writes(),
-            Vec::from([
-                Vec::from([0x36]),
-                Vec::from([0x37, 0xF0]),
-                Vec::from([0x37, 0xF2]),
-                Vec::from([0x1D]),
-            ])
-        );
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        read_regs(0x36, &[0x7F, 0xF1]),
+        write_reg(0x37, 0xF0),
+        write_reg(0x37, 0xF2),
+        read_regs(0x1D, &[0; 6]),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(3), DelayTx::delay_ms(111)]);
+
+    block_on(sensor.measure_forced(&mut delay)).unwrap();
+
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn read_measurement_is_one_six_byte_burst() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([1, 2, 3, 4, 5, 6])]));
-        let raw = sensor.read_measurement().await.unwrap();
-        assert_eq!(raw.temperature, 0x03_02_01);
-        assert_eq!(raw.pressure, 0x06_05_04);
-        assert_eq!(sensor.release().events, Vec::from(read_events(0x1D, 6)));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[read_regs(0x1D, &[1, 2, 3, 4, 5, 6])]));
+
+    let raw = block_on(sensor.read_measurement()).unwrap();
+
+    assert_eq!(raw.temperature, 0x03_02_01);
+    assert_eq!(raw.pressure, 0x06_05_04);
+    sensor.release().done();
 }
 
 #[test]
 fn read_temperature_only_is_a_three_byte_burst() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x00, 0x00, 0xFF])]));
-        assert_eq!(sensor.read_temperature_raw().await.unwrap(), -65_536);
-        assert_eq!(sensor.release().events, Vec::from(read_events(0x1D, 3)));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[read_regs(0x1D, &[0x00, 0x00, 0xFF])]));
+
+    assert_eq!(block_on(sensor.read_temperature_raw()).unwrap(), -65_536);
+    sensor.release().done();
 }
 
 #[test]
 fn odr_osr_valid_reads_osr_eff_bit7() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x80]), Vec::from([0x12])]));
-        assert!(sensor.odr_osr_valid().await.unwrap());
-        assert!(!sensor.odr_osr_valid().await.unwrap());
-        assert_eq!(sensor.release().writes()[0], Vec::from([0x38]));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        read_regs(0x38, &[0x80]),
+        read_regs(0x38, &[0x12]),
+    ]));
+
+    assert!(block_on(sensor.odr_osr_valid()).unwrap());
+    assert!(!block_on(sensor.odr_osr_valid()).unwrap());
+    sensor.release().done();
 }
 
 #[test]
 fn data_ready_interrupt_with_reset_pin_settings_keeps_open_drain_active_low() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x01])]));
-        sensor
-            .configure_data_ready_interrupt(&InterruptConfig::default())
-            .await
-            .unwrap();
-        assert_eq!(
-            sensor.release().writes(),
-            Vec::from([
-                Vec::from([0x15, 0x00]),
-                Vec::from([0x27]),
-                // 0x3D = reset value 0x35 with int_en set: still open drain, active low.
-                Vec::from([0x14, 0x3D]),
-                Vec::from([0x15, 0x01]),
-            ])
-        );
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        write_reg(0x15, 0x00),
+        read_regs(0x27, &[0x01]),
+        // 0x3D = reset value 0x35 with int_en set: still open drain, active low.
+        write_reg(0x14, 0x3D),
+        write_reg(0x15, 0x01),
+    ]));
+
+    block_on(sensor.configure_data_ready_interrupt(&InterruptConfig::default())).unwrap();
+    sensor.release().done();
 }
 
 #[test]
 fn data_ready_interrupt_can_be_made_push_pull_only_explicitly() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x00])]));
-        sensor
-            .configure_data_ready_interrupt(&InterruptConfig {
-                output: InterruptOutput::PushPull,
-                mode: InterruptMode::Pulsed,
-                polarity: InterruptPolarity::ActiveHigh,
-                ..InterruptConfig::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(sensor.release().writes()[2], Vec::from([0x14, 0x3A]));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        write_reg(0x15, 0x00),
+        read_regs(0x27, &[0x00]),
+        write_reg(0x14, 0x3A),
+        write_reg(0x15, 0x01),
+    ]));
+
+    block_on(sensor.configure_data_ready_interrupt(&InterruptConfig {
+        output: InterruptOutput::PushPull,
+        mode: InterruptMode::Pulsed,
+        polarity: InterruptPolarity::ActiveHigh,
+        ..InterruptConfig::default()
+    }))
+    .unwrap();
+    sensor.release().done();
 }
 
 #[test]
 fn invalid_interrupt_config_writes_nothing() {
-    block_on(async {
-        let bad = InterruptConfig {
-            output: InterruptOutput::PushPull,
-            drive_strength: 9,
-            ..InterruptConfig::default()
-        };
-        let mut sensor = Bmp580::new(MockI2c::default());
-        assert_eq!(
-            sensor.configure_data_ready_interrupt(&bad).await,
-            Err(Error::InvalidConfig)
-        );
-        assert_eq!(
-            sensor.set_interrupt_config(&bad, true).await,
-            Err(Error::InvalidConfig)
-        );
-        assert!(sensor.release().events.is_empty());
-    })
+    let bad = InterruptConfig {
+        output: InterruptOutput::PushPull,
+        drive_strength: 9,
+        ..InterruptConfig::default()
+    };
+    let mut sensor = Bmp580::new(I2cMock::new(&[]));
+
+    assert_eq!(
+        block_on(sensor.configure_data_ready_interrupt(&bad)),
+        Err(Error::InvalidConfig)
+    );
+    assert_eq!(
+        block_on(sensor.set_interrupt_config(&bad, true)),
+        Err(Error::InvalidConfig)
+    );
+    sensor.release().done();
 }
 
 #[test]
 fn interrupt_config_and_status_accessors() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::new([Vec::from([0x35]), Vec::from([0x11])]));
-        assert_eq!(
-            sensor.interrupt_config().await.unwrap(),
-            (InterruptConfig::RESET, false)
-        );
-        let status = sensor.interrupt_status().await.unwrap();
-        assert!(status.data_ready() && status.por());
-        sensor
-            .set_interrupt_config(&InterruptConfig::RESET, false)
-            .await
-            .unwrap();
-        sensor.disable_interrupts().await.unwrap();
-        let writes = sensor.release().writes();
-        assert_eq!(writes[2], Vec::from([0x14, 0x35]));
-        assert_eq!(writes[3], Vec::from([0x15, 0x00]));
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        read_regs(0x14, &[0x35]),
+        read_regs(0x27, &[0x11]),
+        write_reg(0x14, 0x35),
+        write_reg(0x15, 0x00),
+    ]));
+
+    assert_eq!(
+        block_on(sensor.interrupt_config()).unwrap(),
+        (InterruptConfig::RESET, false)
+    );
+    let status = block_on(sensor.interrupt_status()).unwrap();
+    assert!(status.data_ready() && status.por());
+    block_on(sensor.set_interrupt_config(&InterruptConfig::RESET, false)).unwrap();
+    block_on(sensor.disable_interrupts()).unwrap();
+    sensor.release().done();
 }
 
 #[test]
 fn raw_register_access() {
-    block_on(async {
-        let mut sensor = Bmp580::with_address(
-            MockI2c::new([Vec::from([0xAB]), Vec::from([1, 2, 3])]),
-            Address::ALTERNATE,
-        );
-        assert_eq!(sensor.read_register(0x30).await.unwrap(), 0xAB);
-        let mut buffer = [0u8; 3];
-        sensor.read_registers(0x32, &mut buffer).await.unwrap();
-        assert_eq!(buffer, [1, 2, 3]);
-        sensor.write_register(0x34, 0x32).await.unwrap();
-        let i2c = sensor.release();
-        assert!(matches!(i2c.events[0], Event::Write { address: 0x47, .. }));
-        assert_eq!(
-            i2c.writes(),
-            Vec::from([
-                Vec::from([0x30]),
-                Vec::from([0x32]),
-                Vec::from([0x34, 0x32])
-            ])
-        );
-    })
+    let mut sensor = Bmp580::with_address(
+        I2cMock::new(&[
+            I2cTx::write_read(0x47, vec![0x30], vec![0xAB]),
+            I2cTx::write_read(0x47, vec![0x32], vec![1, 2, 3]),
+            I2cTx::write(0x47, vec![0x34, 0x32]),
+        ]),
+        Address::ALTERNATE,
+    );
+
+    assert_eq!(block_on(sensor.read_register(0x30)).unwrap(), 0xAB);
+    let mut buffer = [0u8; 3];
+    block_on(sensor.read_registers(0x32, &mut buffer)).unwrap();
+    assert_eq!(buffer, [1, 2, 3]);
+    block_on(sensor.write_register(0x34, 0x32)).unwrap();
+    sensor.release().done();
 }
 
 #[test]
 fn bus_errors_propagate() {
-    block_on(async {
-        let mut sensor = Bmp580::new(MockI2c::with_read_responses([ReadResponse::Error(
-            MockI2cError::no_ack(),
-        )]));
-        assert_eq!(
-            sensor.chip_id().await,
-            Err(Error::Bus(MockI2cError::no_ack()))
-        );
-        let mut sensor = Bmp580::new(MockI2c::failing_writes());
-        assert_eq!(
-            sensor.write_register(0x37, 0).await,
-            Err(Error::Bus(MockI2cError::other()))
-        );
-    })
+    let mut sensor = Bmp580::new(I2cMock::new(&[I2cTx::write_read(
+        ADDRESS,
+        vec![0x01],
+        vec![0],
+    )
+    .with_error(NACK)]));
+    assert_eq!(block_on(sensor.chip_id()), Err(Error::Bus(NACK)));
+    sensor.release().done();
+
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        write_reg(0x37, 0).with_error(ErrorKind::Other)
+    ]));
+    assert_eq!(
+        block_on(sensor.write_register(0x37, 0)),
+        Err(Error::Bus(ErrorKind::Other))
+    );
+    sensor.release().done();
 }
 
 #[test]
 fn formats_errors_for_logs() {
     assert_eq!(
-        std::format!("{}", Error::<MockI2cError>::UnexpectedChipId(0x51)),
+        std::format!("{}", Error::<ErrorKind>::UnexpectedChipId(0x51)),
         "unexpected chip id 0x51, expected 0x50"
     );
 }
@@ -772,5 +590,5 @@ fn assert_send<T: Send>() {}
 
 #[test]
 fn driver_is_send_when_i2c_is_send() {
-    assert_send::<Bmp580<MockI2c>>();
+    assert_send::<Bmp580<I2cMock>>();
 }
