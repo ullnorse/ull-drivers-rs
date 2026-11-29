@@ -1,7 +1,7 @@
 # ull-lis2dw12
 
 `no_std` Rust driver for the ST LIS2DW12 3-axis accelerometer using
-`embedded-hal` 1.0 I2C traits.
+`embedded-hal-async` 1.0 I2C traits.
 
 The default address is `0x19` (SA0 high, which is also what the internal pull-up
 gives); use `Address::ALTERNATE` for `0x18` (SA0 to GND). CS must be tied high to
@@ -17,17 +17,17 @@ select I2C. Written against datasheet DocID029682 Rev 4.
 - Interrupt polarity, push-pull/open-drain and latched/pulsed selection
 - Read and clear of the wake-up source
 - Raw register read/write
-- `no_std`, optional `async` and `defmt`
+- `no_std`, async, optional `defmt`
 
 ## Usage
 
 ```rust,no_run
-use embedded_hal::delay::DelayNs;
+use embedded_hal_async::delay::DelayNs;
 use ull_lis2dw12::{Config, Lis2dw12, OperatingMode, OutputDataRate};
 
-fn read<I2C, D>(i2c: I2C, delay: &mut D) -> Result<[f32; 3], ull_lis2dw12::Error<I2C::Error>>
+async fn read<I2C, D>(i2c: I2C, delay: &mut D) -> Result<[f32; 3], ull_lis2dw12::Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: embedded_hal_async::i2c::I2c,
     D: DelayNs,
 {
     let mut sensor = Lis2dw12::new(i2c);
@@ -36,35 +36,34 @@ where
         mode: OperatingMode::HighPerformance,
         ..Config::default()
     };
-    sensor.init(delay)?;
-    sensor.configure(&config)?;
-    sensor.read_acceleration_mg(&config)
+    sensor.init(delay).await?;
+    sensor.configure(&config).await?;
+    sensor.read_acceleration_mg(&config).await
 }
 ```
 
 ## Optional Features
 
 ```toml
-ull-lis2dw12 = { version = "0.1.0", features = ["async", "defmt"] }
+ull-lis2dw12 = { version = "0.1.0", features = ["defmt"] }
 ```
 
-- `async`: `*_async` methods using `embedded-hal-async` 1.0.
 - `defmt`: derives `defmt::Format` for public data and error types.
 
 ## Wake On Motion
 
 ```rust,no_run
-# use embedded_hal::delay::DelayNs;
+# use embedded_hal_async::delay::DelayNs;
 # use ull_lis2dw12::*;
-# fn arm<I2C: embedded_hal::i2c::I2c, D: DelayNs>(i2c: I2C, delay: &mut D) -> ull_lis2dw12::Result<(), I2C::Error> {
+# async fn arm<I2C: embedded_hal_async::i2c::I2c, D: DelayNs>(i2c: I2C, delay: &mut D) -> ull_lis2dw12::Result<(), I2C::Error> {
 # let mut sensor = Lis2dw12::new(i2c);
 sensor.set_interrupt_pin_config(&InterruptPinConfig {
     polarity: InterruptPolarity::ActiveLow,
     mode: InterruptMode::Latched,
     ..InterruptPinConfig::default()
-})?;
+}).await?;
 let wake = WakeUpConfig::from_milli_g(FullScale::G2, 500, 2).ok_or(Error::InvalidConfig)?;
-sensor.enable_wake_up_interrupt(&wake)?;
+sensor.enable_wake_up_interrupt(&wake).await?;
 # Ok(()) }
 ```
 

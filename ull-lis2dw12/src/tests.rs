@@ -3,16 +3,11 @@
 extern crate std;
 
 use crate::*;
-#[cfg(feature = "async")]
 use core::{
     future::Future,
     task::{Context, Poll, Waker},
 };
-use embedded_hal::{
-    delay::DelayNs,
-    i2c::{ErrorKind, ErrorType, I2c, NoAcknowledgeSource, Operation, SevenBitAddress},
-};
-#[cfg(feature = "async")]
+use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
 use std::pin::pin;
 use std::vec::Vec;
 
@@ -31,7 +26,7 @@ impl MockI2cError {
     }
 }
 
-impl embedded_hal::i2c::Error for MockI2cError {
+impl embedded_hal_async::i2c::Error for MockI2cError {
     fn kind(&self) -> ErrorKind {
         self.0
     }
@@ -137,23 +132,6 @@ impl ErrorType for MockI2c {
     type Error = MockI2cError;
 }
 
-impl I2c<SevenBitAddress> for MockI2c {
-    fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                Operation::Read(buffer) => self.run(address, MockOp::Read(buffer))?,
-                Operation::Write(bytes) => self.run(address, MockOp::Write(bytes))?,
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "async")]
 impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
     async fn transaction(
         &mut self,
@@ -179,22 +157,7 @@ struct MockDelay {
     delayed_ms: Vec<u32>,
 }
 
-impl DelayNs for MockDelay {
-    fn delay_ns(&mut self, _ns: u32) {}
-
-    fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-#[cfg(feature = "async")]
-#[derive(Debug, Default)]
-struct MockAsyncDelay {
-    delayed_ms: Vec<u32>,
-}
-
-#[cfg(feature = "async")]
-impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
+impl embedded_hal_async::delay::DelayNs for MockDelay {
     async fn delay_ns(&mut self, _ns: u32) {}
 
     async fn delay_ms(&mut self, ms: u32) {
@@ -202,7 +165,6 @@ impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
     }
 }
 
-#[cfg(feature = "async")]
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
@@ -416,182 +378,223 @@ fn single_conversion_times() {
 
 #[test]
 fn who_am_i_reads_register_0f() {
-    let mut sensor = sensor([0x44, 0x44]);
-    assert_eq!(sensor.who_am_i().unwrap(), 0x44);
-    sensor.check_who_am_i().unwrap();
-    let mut expected = Vec::from(read_events(0x0F, 1));
-    expected.extend(read_events(0x0F, 1));
-    assert_eq!(events(&sensor.release()), expected);
+    block_on(async {
+        let mut sensor = sensor([0x44, 0x44]);
+        assert_eq!(sensor.who_am_i().await.unwrap(), 0x44);
+        sensor.check_who_am_i().await.unwrap();
+        let mut expected = Vec::from(read_events(0x0F, 1));
+        expected.extend(read_events(0x0F, 1));
+        assert_eq!(events(&sensor.release()), expected);
+    })
 }
 
 #[test]
 fn wrong_who_am_i_is_reported() {
-    let mut sensor = sensor([0x33]);
-    assert_eq!(sensor.check_who_am_i(), Err(Error::UnexpectedChipId(0x33)));
+    block_on(async {
+        let mut sensor = sensor([0x33]);
+        assert_eq!(
+            sensor.check_who_am_i().await,
+            Err(Error::UnexpectedChipId(0x33))
+        );
+    })
 }
 
 #[test]
 fn soft_reset_writes_ctrl2_and_polls_until_clear() {
-    let mut sensor = sensor([0x44, 0x44, 0x04]);
-    let mut delay = MockDelay::default();
-    sensor.soft_reset(&mut delay).unwrap();
-    let i2c = sensor.release();
-    let mut expected = Vec::from([write_event(&[0x21, 0x44])]);
-    for _ in 0..3 {
-        expected.extend(read_events(0x21, 1));
-    }
-    assert_eq!(events(&i2c), expected);
-    assert_eq!(delay.delayed_ms, Vec::from([1, 1, 1]));
+    block_on(async {
+        let mut sensor = sensor([0x44, 0x44, 0x04]);
+        let mut delay = MockDelay::default();
+        sensor.soft_reset(&mut delay).await.unwrap();
+        let i2c = sensor.release();
+        let mut expected = Vec::from([write_event(&[0x21, 0x44])]);
+        for _ in 0..3 {
+            expected.extend(read_events(0x21, 1));
+        }
+        assert_eq!(events(&i2c), expected);
+        assert_eq!(delay.delayed_ms, Vec::from([1, 1, 1]));
+    })
 }
 
 #[test]
 fn soft_reset_times_out_after_ten_polls() {
-    let mut sensor = sensor([0x44; 10]);
-    let mut delay = MockDelay::default();
-    assert_eq!(sensor.soft_reset(&mut delay), Err(Error::ResetTimeout));
-    assert_eq!(delay.delayed_ms.len(), 10);
-    assert!(sensor.release().reads.is_empty());
+    block_on(async {
+        let mut sensor = sensor([0x44; 10]);
+        let mut delay = MockDelay::default();
+        assert_eq!(
+            sensor.soft_reset(&mut delay).await,
+            Err(Error::ResetTimeout)
+        );
+        assert_eq!(delay.delayed_ms.len(), 10);
+        assert!(sensor.release().reads.is_empty());
+    })
 }
 
 #[test]
 fn init_resets_then_checks_who_am_i() {
-    let mut sensor = sensor([0x04, 0x44]);
-    let mut delay = MockDelay::default();
-    sensor.init(&mut delay).unwrap();
-    let mut expected = Vec::from([write_event(&[0x21, 0x44])]);
-    expected.extend(read_events(0x21, 1));
-    expected.extend(read_events(0x0F, 1));
-    assert_eq!(events(&sensor.release()), expected);
-    assert_eq!(delay.delayed_ms, Vec::from([1]));
+    block_on(async {
+        let mut sensor = sensor([0x04, 0x44]);
+        let mut delay = MockDelay::default();
+        sensor.init(&mut delay).await.unwrap();
+        let mut expected = Vec::from([write_event(&[0x21, 0x44])]);
+        expected.extend(read_events(0x21, 1));
+        expected.extend(read_events(0x0F, 1));
+        assert_eq!(events(&sensor.release()), expected);
+        assert_eq!(delay.delayed_ms, Vec::from([1]));
+    })
 }
 
 #[test]
 fn init_fails_on_wrong_chip() {
-    let mut sensor = sensor([0x04, 0x00]);
-    let mut delay = MockDelay::default();
-    assert_eq!(sensor.init(&mut delay), Err(Error::UnexpectedChipId(0x00)));
+    block_on(async {
+        let mut sensor = sensor([0x04, 0x00]);
+        let mut delay = MockDelay::default();
+        assert_eq!(
+            sensor.init(&mut delay).await,
+            Err(Error::UnexpectedChipId(0x00))
+        );
+    })
 }
 
 #[test]
 fn configure_writes_ctrl6_before_ctrl1() {
-    let mut sensor = sensor([]);
-    let config = Config {
-        odr: OutputDataRate::Hz100,
-        mode: OperatingMode::HighPerformance,
-        full_scale: FullScale::G8,
-        bandwidth: BandwidthFilter::OdrDiv4,
-        low_noise: true,
-        ..Config::default()
-    };
-    sensor.configure(&config).unwrap();
-    assert_eq!(
-        sensor.release().writes(),
-        Vec::from([Vec::from([0x25, 0x64]), Vec::from([0x20, 0x54])])
-    );
+    block_on(async {
+        let mut sensor = sensor([]);
+        let config = Config {
+            odr: OutputDataRate::Hz100,
+            mode: OperatingMode::HighPerformance,
+            full_scale: FullScale::G8,
+            bandwidth: BandwidthFilter::OdrDiv4,
+            low_noise: true,
+            ..Config::default()
+        };
+        sensor.configure(&config).await.unwrap();
+        assert_eq!(
+            sensor.release().writes(),
+            Vec::from([Vec::from([0x25, 0x64]), Vec::from([0x20, 0x54])])
+        );
+    })
 }
 
 #[test]
 fn read_config_reads_ctrl1_and_ctrl6() {
-    let mut sensor = sensor([0x54, 0x64]);
-    let config = sensor.read_config().unwrap();
-    assert_eq!(config.odr, OutputDataRate::Hz100);
-    assert_eq!(config.full_scale, FullScale::G8);
-    let mut expected = Vec::from(read_events(0x20, 1));
-    expected.extend(read_events(0x25, 1));
-    assert_eq!(events(&sensor.release()), expected);
+    block_on(async {
+        let mut sensor = sensor([0x54, 0x64]);
+        let config = sensor.read_config().await.unwrap();
+        assert_eq!(config.odr, OutputDataRate::Hz100);
+        assert_eq!(config.full_scale, FullScale::G8);
+        let mut expected = Vec::from(read_events(0x20, 1));
+        expected.extend(read_events(0x25, 1));
+        assert_eq!(events(&sensor.release()), expected);
+    })
 }
 
 #[test]
 fn read_config_rejects_reserved_mode() {
-    let mut sensor = sensor([0x1C, 0x00]);
-    assert_eq!(sensor.read_config(), Err(Error::InvalidConfig));
+    block_on(async {
+        let mut sensor = sensor([0x1C, 0x00]);
+        assert_eq!(sensor.read_config().await, Err(Error::InvalidConfig));
+    })
 }
 
 #[test]
 fn power_down_clears_only_the_odr_bits() {
-    let mut sensor = sensor([0x57]);
-    sensor.power_down().unwrap();
-    let i2c = sensor.release();
-    assert_eq!(i2c.writes(), Vec::from([Vec::from([0x20, 0x07])]));
+    block_on(async {
+        let mut sensor = sensor([0x57]);
+        sensor.power_down().await.unwrap();
+        let i2c = sensor.release();
+        assert_eq!(i2c.writes(), Vec::from([Vec::from([0x20, 0x07])]));
+    })
 }
 
 #[test]
 fn block_data_update_is_read_modify_write() {
-    let mut sensor = sensor([0x04, 0x0C]);
-    sensor.set_block_data_update(true).unwrap();
-    sensor.set_block_data_update(false).unwrap();
-    assert_eq!(
-        sensor.release().writes(),
-        Vec::from([Vec::from([0x21, 0x0C]), Vec::from([0x21, 0x04])])
-    );
+    block_on(async {
+        let mut sensor = sensor([0x04, 0x0C]);
+        sensor.set_block_data_update(true).await.unwrap();
+        sensor.set_block_data_update(false).await.unwrap();
+        assert_eq!(
+            sensor.release().writes(),
+            Vec::from([Vec::from([0x21, 0x0C]), Vec::from([0x21, 0x04])])
+        );
+    })
 }
 
 #[test]
 fn trigger_single_conversion_sets_ctrl3_bits_1_and_0() {
-    let mut sensor = sensor([0x08]);
-    sensor.trigger_single_conversion().unwrap();
-    assert_eq!(
-        sensor.release().writes(),
-        Vec::from([Vec::from([0x22, 0x0B])])
-    );
+    block_on(async {
+        let mut sensor = sensor([0x08]);
+        sensor.trigger_single_conversion().await.unwrap();
+        assert_eq!(
+            sensor.release().writes(),
+            Vec::from([Vec::from([0x22, 0x0B])])
+        );
+    })
 }
 
 #[test]
 fn status_decodes_flags() {
-    let mut sensor = sensor([0b0110_0011]);
-    let status = sensor.status().unwrap();
-    assert!(status.data_ready());
-    assert!(status.free_fall());
-    assert!(status.sleep_state());
-    assert!(status.wake_up());
-    assert!(!Status(0).data_ready());
-    assert!(!Status(0b1001_1100).wake_up());
-    assert_eq!(events(&sensor.release()), Vec::from(read_events(0x27, 1)));
+    block_on(async {
+        let mut sensor = sensor([0b0110_0011]);
+        let status = sensor.status().await.unwrap();
+        assert!(status.data_ready());
+        assert!(status.free_fall());
+        assert!(status.sleep_state());
+        assert!(status.wake_up());
+        assert!(!Status(0).data_ready());
+        assert!(!Status(0b1001_1100).wake_up());
+        assert_eq!(events(&sensor.release()), Vec::from(read_events(0x27, 1)));
+    })
 }
 
 #[test]
 fn acceleration_is_one_six_byte_burst_from_out_x_l() {
-    let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([
-        0x00, 0x40, 0x00, 0xC0, 0x04, 0x00,
-    ])]));
-    let raw = sensor.read_acceleration().unwrap();
-    assert_eq!(
-        raw,
-        RawAcceleration {
-            x: 16384,
-            y: -16384,
-            z: 4
-        }
-    );
-    assert_eq!(events(&sensor.release()), Vec::from(read_events(0x28, 6)));
+    block_on(async {
+        let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([
+            0x00, 0x40, 0x00, 0xC0, 0x04, 0x00,
+        ])]));
+        let raw = sensor.read_acceleration().await.unwrap();
+        assert_eq!(
+            raw,
+            RawAcceleration {
+                x: 16384,
+                y: -16384,
+                z: 4
+            }
+        );
+        assert_eq!(events(&sensor.release()), Vec::from(read_events(0x28, 6)));
+    })
 }
 
 #[test]
 fn acceleration_in_mg_uses_config_scale_and_resolution() {
-    let config = Config {
-        odr: OutputDataRate::Hz50,
-        mode: OperatingMode::HighPerformance,
-        full_scale: FullScale::G4,
-        ..Config::default()
-    };
-    let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([
-        0x00, 0x40, 0x00, 0xC0, 0x04, 0x00,
-    ])]));
-    let mg = sensor.read_acceleration_mg(&config).unwrap();
-    // 14-bit +-4 g: 4096 digits * 0.488 mg.
-    assert!((mg[0] - 1998.848).abs() < 0.001);
-    assert!((mg[1] + 1998.848).abs() < 0.001);
-    assert!((mg[2] - 0.488).abs() < 0.0001);
+    block_on(async {
+        let config = Config {
+            odr: OutputDataRate::Hz50,
+            mode: OperatingMode::HighPerformance,
+            full_scale: FullScale::G4,
+            ..Config::default()
+        };
+        let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([
+            0x00, 0x40, 0x00, 0xC0, 0x04, 0x00,
+        ])]));
+        let mg = sensor.read_acceleration_mg(&config).await.unwrap();
+        // 14-bit +-4 g: 4096 digits * 0.488 mg.
+        assert!((mg[0] - 1998.848).abs() < 0.001);
+        assert!((mg[1] + 1998.848).abs() < 0.001);
+        assert!((mg[2] - 0.488).abs() < 0.0001);
+    })
 }
 
 #[test]
 fn temperature_is_offset_from_25_degrees() {
-    let mut sensor = sensor([0xFD, 0x05]);
-    assert_eq!(sensor.read_temperature_raw().unwrap(), -3);
-    assert_eq!(sensor.read_temperature_celsius().unwrap(), 30);
-    let mut expected = Vec::from(read_events(0x26, 1));
-    expected.extend(read_events(0x26, 1));
-    assert_eq!(events(&sensor.release()), expected);
+    block_on(async {
+        let mut sensor = sensor([0xFD, 0x05]);
+        assert_eq!(sensor.read_temperature_raw().await.unwrap(), -3);
+        assert_eq!(sensor.read_temperature_celsius().await.unwrap(), 30);
+        let mut expected = Vec::from(read_events(0x26, 1));
+        expected.extend(read_events(0x26, 1));
+        assert_eq!(events(&sensor.release()), expected);
+    })
 }
 
 #[test]
@@ -618,30 +621,35 @@ fn interrupt_pin_config_encodes_ctrl3_bits() {
 
 #[test]
 fn set_interrupt_pin_config_preserves_other_ctrl3_bits() {
-    // Self-test ST1 (0x40) and SLP_MODE bits (0x03) must survive.
-    let mut sensor = sensor([0x43, 0x7B]);
-    let active_low = InterruptPinConfig {
-        polarity: InterruptPolarity::ActiveLow,
-        output: InterruptOutput::PushPull,
-        mode: InterruptMode::Pulsed,
-    };
-    sensor.set_interrupt_pin_config(&active_low).unwrap();
-    sensor
-        .set_interrupt_pin_config(&InterruptPinConfig::default())
-        .unwrap();
-    assert_eq!(
-        sensor.release().writes(),
-        Vec::from([Vec::from([0x22, 0x4B]), Vec::from([0x22, 0x43])])
-    );
+    block_on(async {
+        // Self-test ST1 (0x40) and SLP_MODE bits (0x03) must survive.
+        let mut sensor = sensor([0x43, 0x7B]);
+        let active_low = InterruptPinConfig {
+            polarity: InterruptPolarity::ActiveLow,
+            output: InterruptOutput::PushPull,
+            mode: InterruptMode::Pulsed,
+        };
+        sensor.set_interrupt_pin_config(&active_low).await.unwrap();
+        sensor
+            .set_interrupt_pin_config(&InterruptPinConfig::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            sensor.release().writes(),
+            Vec::from([Vec::from([0x22, 0x4B]), Vec::from([0x22, 0x43])])
+        );
+    })
 }
 
 #[test]
 fn interrupt_pin_config_is_read_from_ctrl3() {
-    let mut sensor = sensor([0b0000_1000]);
-    let config = sensor.interrupt_pin_config().unwrap();
-    assert_eq!(config.polarity, InterruptPolarity::ActiveLow);
-    assert_eq!(config.output, InterruptOutput::PushPull);
-    assert_eq!(config.mode, InterruptMode::Pulsed);
+    block_on(async {
+        let mut sensor = sensor([0b0000_1000]);
+        let config = sensor.interrupt_pin_config().await.unwrap();
+        assert_eq!(config.polarity, InterruptPolarity::ActiveLow);
+        assert_eq!(config.output, InterruptOutput::PushPull);
+        assert_eq!(config.mode, InterruptMode::Pulsed);
+    })
 }
 
 #[test]
@@ -685,116 +693,139 @@ fn wake_up_threshold_out_of_range_is_rejected() {
 
 #[test]
 fn enable_wake_up_interrupt_wire_sequence() {
-    // CTRL4 reads 0x01 (DRDY routed), CTRL7 reads 0x00, ALL_INT_SRC 0x00.
-    let mut sensor = sensor([0x01, 0x00, 0x00]);
-    sensor
-        .enable_wake_up_interrupt(&WakeUpConfig {
-            threshold: 16,
-            duration: 2,
-        })
-        .unwrap();
-    let mut expected = Vec::from([write_event(&[0x34, 0x10]), write_event(&[0x35, 0x40])]);
-    expected.extend(read_events(0x23, 1));
-    expected.push(write_event(&[0x23, 0x21]));
-    expected.extend(read_events(0x3F, 1));
-    expected.push(write_event(&[0x3F, 0x20]));
-    expected.extend(read_events(0x3B, 1));
-    assert_eq!(events(&sensor.release()), expected);
+    block_on(async {
+        // CTRL4 reads 0x01 (DRDY routed), CTRL7 reads 0x00, ALL_INT_SRC 0x00.
+        let mut sensor = sensor([0x01, 0x00, 0x00]);
+        sensor
+            .enable_wake_up_interrupt(&WakeUpConfig {
+                threshold: 16,
+                duration: 2,
+            })
+            .await
+            .unwrap();
+        let mut expected = Vec::from([write_event(&[0x34, 0x10]), write_event(&[0x35, 0x40])]);
+        expected.extend(read_events(0x23, 1));
+        expected.push(write_event(&[0x23, 0x21]));
+        expected.extend(read_events(0x3F, 1));
+        expected.push(write_event(&[0x3F, 0x20]));
+        expected.extend(read_events(0x3B, 1));
+        assert_eq!(events(&sensor.release()), expected);
+    })
 }
 
 #[test]
 fn invalid_wake_up_config_touches_nothing() {
-    let mut sensor = sensor([]);
-    let too_high = WakeUpConfig {
-        threshold: 64,
-        duration: 0,
-    };
-    assert_eq!(
-        sensor.enable_wake_up_interrupt(&too_high),
-        Err(Error::InvalidConfig)
-    );
-    let too_long = WakeUpConfig {
-        threshold: 1,
-        duration: 4,
-    };
-    assert_eq!(
-        sensor.enable_wake_up_interrupt(&too_long),
-        Err(Error::InvalidConfig)
-    );
-    assert!(sensor.release().events.is_empty());
+    block_on(async {
+        let mut sensor = sensor([]);
+        let too_high = WakeUpConfig {
+            threshold: 64,
+            duration: 0,
+        };
+        assert_eq!(
+            sensor.enable_wake_up_interrupt(&too_high).await,
+            Err(Error::InvalidConfig)
+        );
+        let too_long = WakeUpConfig {
+            threshold: 1,
+            duration: 4,
+        };
+        assert_eq!(
+            sensor.enable_wake_up_interrupt(&too_long).await,
+            Err(Error::InvalidConfig)
+        );
+        assert!(sensor.release().events.is_empty());
+    })
 }
 
 #[test]
 fn disable_wake_up_interrupt_clears_int1_wu_only() {
-    let mut sensor = sensor([0x21]);
-    sensor.disable_wake_up_interrupt().unwrap();
-    assert_eq!(
-        sensor.release().writes(),
-        Vec::from([Vec::from([0x23, 0x01])])
-    );
+    block_on(async {
+        let mut sensor = sensor([0x21]);
+        sensor.disable_wake_up_interrupt().await.unwrap();
+        assert_eq!(
+            sensor.release().writes(),
+            Vec::from([Vec::from([0x23, 0x01])])
+        );
+    })
 }
 
 #[test]
 fn wake_up_source_decodes_axes() {
-    // WU_IA bit 3 and X_WU bit 2.
-    let mut sensor = sensor([0b0000_1100, 0b0011_0011]);
-    let source = sensor.read_wake_up_source().unwrap();
-    assert!(source.wake_up() && source.x());
-    assert!(!source.y() && !source.z());
-    assert!(!source.sleep_state() && !source.free_fall());
-    let source = sensor.read_wake_up_source().unwrap();
-    assert!(source.free_fall() && source.sleep_state());
-    assert!(source.y() && source.z());
-    assert_eq!(sensor.release().events[0], write_event(&[0x38]));
+    block_on(async {
+        // WU_IA bit 3 and X_WU bit 2.
+        let mut sensor = sensor([0b0000_1100, 0b0011_0011]);
+        let source = sensor.read_wake_up_source().await.unwrap();
+        assert!(source.wake_up() && source.x());
+        assert!(!source.y() && !source.z());
+        assert!(!source.sleep_state() && !source.free_fall());
+        let source = sensor.read_wake_up_source().await.unwrap();
+        assert!(source.free_fall() && source.sleep_state());
+        assert!(source.y() && source.z());
+        assert_eq!(sensor.release().events[0], write_event(&[0x38]));
+    })
 }
 
 #[test]
 fn clear_interrupts_reads_all_int_src() {
-    let mut sensor = sensor([0b0010_0011]);
-    let source = sensor.clear_interrupts().unwrap();
-    assert!(source.wake_up() && source.free_fall() && source.sleep_change());
-    assert_eq!(events(&sensor.release()), Vec::from(read_events(0x3B, 1)));
-    assert!(!AllInterruptSource(0b0001_1100).wake_up());
+    block_on(async {
+        let mut sensor = sensor([0b0010_0011]);
+        let source = sensor.clear_interrupts().await.unwrap();
+        assert!(source.wake_up() && source.free_fall() && source.sleep_change());
+        assert_eq!(events(&sensor.release()), Vec::from(read_events(0x3B, 1)));
+        assert!(!AllInterruptSource(0b0001_1100).wake_up());
+    })
 }
 
 #[test]
 fn raw_register_access() {
-    let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([0xAB]), Vec::from([1, 2, 3])]));
-    assert_eq!(sensor.read_register(0x30).unwrap(), 0xAB);
-    let mut buffer = [0u8; 3];
-    sensor.read_registers(0x30, &mut buffer).unwrap();
-    assert_eq!(buffer, [1, 2, 3]);
-    sensor.write_register(0x33, 0x5A).unwrap();
-    let mut expected = Vec::from(read_events(0x30, 1));
-    expected.extend(read_events(0x30, 3));
-    expected.push(write_event(&[0x33, 0x5A]));
-    assert_eq!(events(&sensor.release()), expected);
+    block_on(async {
+        let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([0xAB]), Vec::from([1, 2, 3])]));
+        assert_eq!(sensor.read_register(0x30).await.unwrap(), 0xAB);
+        let mut buffer = [0u8; 3];
+        sensor.read_registers(0x30, &mut buffer).await.unwrap();
+        assert_eq!(buffer, [1, 2, 3]);
+        sensor.write_register(0x33, 0x5A).await.unwrap();
+        let mut expected = Vec::from(read_events(0x30, 1));
+        expected.extend(read_events(0x30, 3));
+        expected.push(write_event(&[0x33, 0x5A]));
+        assert_eq!(events(&sensor.release()), expected);
+    })
 }
 
 #[test]
 fn bus_errors_propagate() {
-    let mut sensor = Lis2dw12::new(MockI2c::failing_writes());
-    assert_eq!(
-        sensor.write_register(0x20, 0),
-        Err(Error::Bus(MockI2cError::other()))
-    );
-    assert_eq!(
-        sensor.configure(&Config::default()),
-        Err(Error::Bus(MockI2cError::other()))
-    );
-    let mut sensor = Lis2dw12::new(MockI2c::with_read_responses([ReadResponse::Error(
-        MockI2cError::no_ack(),
-    )]));
-    assert_eq!(sensor.status(), Err(Error::Bus(MockI2cError::no_ack())));
+    block_on(async {
+        let mut sensor = Lis2dw12::new(MockI2c::failing_writes());
+        assert_eq!(
+            sensor.write_register(0x20, 0).await,
+            Err(Error::Bus(MockI2cError::other()))
+        );
+        assert_eq!(
+            sensor.configure(&Config::default()).await,
+            Err(Error::Bus(MockI2cError::other()))
+        );
+        let mut sensor = Lis2dw12::new(MockI2c::with_read_responses([ReadResponse::Error(
+            MockI2cError::no_ack(),
+        )]));
+        assert_eq!(
+            sensor.status().await,
+            Err(Error::Bus(MockI2cError::no_ack()))
+        );
+    })
 }
 
 #[test]
 fn read_failure_during_read_modify_write_writes_nothing() {
-    let mut sensor = Lis2dw12::new(MockI2c::with_read_responses([ReadResponse::Error(
-        MockI2cError::other(),
-    )]));
-    assert_eq!(sensor.power_down(), Err(Error::Bus(MockI2cError::other())));
-    assert!(sensor.release().writes().is_empty());
+    block_on(async {
+        let mut sensor = Lis2dw12::new(MockI2c::with_read_responses([ReadResponse::Error(
+            MockI2cError::other(),
+        )]));
+        assert_eq!(
+            sensor.power_down().await,
+            Err(Error::Bus(MockI2cError::other()))
+        );
+        assert!(sensor.release().writes().is_empty());
+    })
 }
 
 #[test]
@@ -816,126 +847,24 @@ fn driver_is_send_when_i2c_is_send() {
     assert_send::<Lis2dw12<MockI2c>>();
 }
 
-#[cfg(feature = "async")]
 #[test]
-fn blocking_and_async_apis_produce_identical_bus_traffic() {
-    fn reads() -> Vec<Vec<u8>> {
-        Vec::from([
-            Vec::from([0x44]),                               // soft reset poll (still busy)
-            Vec::from([0x04]),                               // soft reset poll (done)
-            Vec::from([0x44]),                               // init: who am i
-            Vec::from([0x54]),                               // read_config ctrl1
-            Vec::from([0x64]),                               // read_config ctrl6
-            Vec::from([0x57]),                               // power_down
-            Vec::from([0x04]),                               // bdu
-            Vec::from([0x00]),                               // single conversion
-            Vec::from([0x03]),                               // status
-            Vec::from([0x00, 0x40, 0x00, 0xC0, 0x04, 0x00]), // acceleration
-            Vec::from([0x00, 0x40, 0x00, 0xC0, 0x04, 0x00]), // acceleration mg
-            Vec::from([0xFD]),                               // temperature raw
-            Vec::from([0x05]),                               // temperature c
-            Vec::from([0x00]),                               // pin config RMW
-            Vec::from([0x08]),                               // pin config read
-            Vec::from([0x01]),                               // wake-up: CTRL4
-            Vec::from([0x00]),                               // wake-up: CTRL7
-            Vec::from([0x02]),                               // wake-up: ALL_INT_SRC
-            Vec::from([0x21]),                               // disable wake-up
-            Vec::from([0x0C]),                               // wake-up source
-            Vec::from([0x02]),                               // clear interrupts
-            Vec::from([0x44]),                               // who am i
-        ])
-    }
-
-    let config = Config {
-        odr: OutputDataRate::Hz100,
-        mode: OperatingMode::HighPerformance,
-        ..Config::default()
-    };
-    let pins = InterruptPinConfig {
-        polarity: InterruptPolarity::ActiveLow,
-        ..InterruptPinConfig::default()
-    };
-    let wake = WakeUpConfig {
-        threshold: 16,
-        duration: 1,
-    };
-
-    let mut delay = MockDelay::default();
-    let mut sensor = Lis2dw12::new(MockI2c::new(reads()));
-    sensor.soft_reset(&mut delay).unwrap();
-    sensor.check_who_am_i().unwrap();
-    let c = sensor.read_config().unwrap();
-    sensor.power_down().unwrap();
-    sensor.set_block_data_update(true).unwrap();
-    sensor.trigger_single_conversion().unwrap();
-    let s = sensor.status().unwrap();
-    sensor.configure(&config).unwrap();
-    let a = sensor.read_acceleration().unwrap();
-    let m = sensor.read_acceleration_mg(&config).unwrap();
-    let t = sensor.read_temperature_raw().unwrap();
-    let tc = sensor.read_temperature_celsius().unwrap();
-    sensor.set_interrupt_pin_config(&pins).unwrap();
-    let p = sensor.interrupt_pin_config().unwrap();
-    sensor.enable_wake_up_interrupt(&wake).unwrap();
-    sensor.disable_wake_up_interrupt().unwrap();
-    let w = sensor.read_wake_up_source().unwrap();
-    let i = sensor.clear_interrupts().unwrap();
-    sensor.write_register(0x33, 0x5A).unwrap();
-    let who = sensor.who_am_i().unwrap();
-    let blocking_i2c = sensor.release();
-
-    let mut async_delay = MockAsyncDelay::default();
-    let mut sensor = Lis2dw12::new(MockI2c::new(reads()));
-    block_on(sensor.soft_reset_async(&mut async_delay)).unwrap();
-    block_on(sensor.check_who_am_i_async()).unwrap();
-    assert_eq!(block_on(sensor.read_config_async()).unwrap(), c);
-    block_on(sensor.power_down_async()).unwrap();
-    block_on(sensor.set_block_data_update_async(true)).unwrap();
-    block_on(sensor.trigger_single_conversion_async()).unwrap();
-    assert_eq!(block_on(sensor.status_async()).unwrap(), s);
-    block_on(sensor.configure_async(&config)).unwrap();
-    assert_eq!(block_on(sensor.read_acceleration_async()).unwrap(), a);
-    assert_eq!(
-        block_on(sensor.read_acceleration_mg_async(&config)).unwrap(),
-        m
-    );
-    assert_eq!(block_on(sensor.read_temperature_raw_async()).unwrap(), t);
-    assert_eq!(
-        block_on(sensor.read_temperature_celsius_async()).unwrap(),
-        tc
-    );
-    block_on(sensor.set_interrupt_pin_config_async(&pins)).unwrap();
-    assert_eq!(block_on(sensor.interrupt_pin_config_async()).unwrap(), p);
-    block_on(sensor.enable_wake_up_interrupt_async(&wake)).unwrap();
-    block_on(sensor.disable_wake_up_interrupt_async()).unwrap();
-    assert_eq!(block_on(sensor.read_wake_up_source_async()).unwrap(), w);
-    assert_eq!(block_on(sensor.clear_interrupts_async()).unwrap(), i);
-    block_on(sensor.write_register_async(0x33, 0x5A)).unwrap();
-    assert_eq!(block_on(sensor.who_am_i_async()).unwrap(), who);
-    let async_i2c = sensor.release();
-
-    assert_eq!(blocking_i2c.events, async_i2c.events);
-    assert_eq!(delay.delayed_ms, async_delay.delayed_ms);
-    assert!(async_i2c.reads.is_empty());
-}
-
-#[cfg(feature = "async")]
-#[test]
-fn async_init_and_invalid_config_match_blocking() {
-    let mut delay = MockAsyncDelay::default();
-    let mut sensor = sensor([0x04, 0x33]);
-    assert_eq!(
-        block_on(sensor.init_async(&mut delay)),
-        Err(Error::UnexpectedChipId(0x33))
-    );
-    let mut sensor = Lis2dw12::new(MockI2c::default());
-    let bad = WakeUpConfig {
-        threshold: 64,
-        duration: 0,
-    };
-    assert_eq!(
-        block_on(sensor.enable_wake_up_interrupt_async(&bad)),
-        Err(Error::InvalidConfig)
-    );
-    assert!(sensor.release().events.is_empty());
+fn init_and_invalid_config_errors() {
+    block_on(async {
+        let mut delay = MockDelay::default();
+        let mut sensor = sensor([0x04, 0x33]);
+        assert_eq!(
+            sensor.init(&mut delay).await,
+            Err(Error::UnexpectedChipId(0x33))
+        );
+        let mut sensor = Lis2dw12::new(MockI2c::default());
+        let bad = WakeUpConfig {
+            threshold: 64,
+            duration: 0,
+        };
+        assert_eq!(
+            sensor.enable_wake_up_interrupt(&bad).await,
+            Err(Error::InvalidConfig)
+        );
+        assert!(sensor.release().events.is_empty());
+    })
 }

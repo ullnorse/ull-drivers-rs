@@ -1,15 +1,10 @@
 #![allow(dead_code)]
 
-#[cfg(feature = "async")]
 use core::{
     future::Future,
     task::{Context, Poll, Waker},
 };
-use embedded_hal::{
-    delay::DelayNs,
-    i2c::{ErrorKind, ErrorType, I2c, NoAcknowledgeSource, Operation, SevenBitAddress},
-};
-#[cfg(feature = "async")]
+use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
 use std::pin::pin;
 use std::vec::Vec;
 use ull_lis2dw12::{
@@ -32,7 +27,7 @@ impl MockI2cError {
     }
 }
 
-impl embedded_hal::i2c::Error for MockI2cError {
+impl embedded_hal_async::i2c::Error for MockI2cError {
     fn kind(&self) -> ErrorKind {
         self.0
     }
@@ -138,23 +133,6 @@ impl ErrorType for MockI2c {
     type Error = MockI2cError;
 }
 
-impl I2c<SevenBitAddress> for MockI2c {
-    fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                Operation::Read(buffer) => self.run(address, MockOp::Read(buffer))?,
-                Operation::Write(bytes) => self.run(address, MockOp::Write(bytes))?,
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "async")]
 impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
     async fn transaction(
         &mut self,
@@ -180,22 +158,7 @@ struct MockDelay {
     delayed_ms: Vec<u32>,
 }
 
-impl DelayNs for MockDelay {
-    fn delay_ns(&mut self, _ns: u32) {}
-
-    fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-#[cfg(feature = "async")]
-#[derive(Debug, Default)]
-struct MockAsyncDelay {
-    delayed_ms: Vec<u32>,
-}
-
-#[cfg(feature = "async")]
-impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
+impl embedded_hal_async::delay::DelayNs for MockDelay {
     async fn delay_ns(&mut self, _ns: u32) {}
 
     async fn delay_ms(&mut self, ms: u32) {
@@ -203,7 +166,6 @@ impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
     }
 }
 
-#[cfg(feature = "async")]
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
@@ -228,93 +190,79 @@ fn default_address_is_0x19_and_alternate_is_0x18() {
 
 #[test]
 fn start_up_and_read_flow() {
-    let mut sensor = Lis2dw12::new(MockI2c::new([
-        Vec::from([0x04]),
-        Vec::from([0x44]),
-        Vec::from([0x00, 0x40, 0x00, 0xC0, 0x04, 0x00]),
-    ]));
-    let mut delay = MockDelay::default();
-    let config = Config {
-        odr: OutputDataRate::Hz50,
-        mode: OperatingMode::HighPerformance,
-        full_scale: FullScale::G2,
-        ..Config::default()
-    };
+    block_on(async {
+        let mut sensor = Lis2dw12::new(MockI2c::new([
+            Vec::from([0x04]),
+            Vec::from([0x44]),
+            Vec::from([0x00, 0x40, 0x00, 0xC0, 0x04, 0x00]),
+        ]));
+        let mut delay = MockDelay::default();
+        let config = Config {
+            odr: OutputDataRate::Hz50,
+            mode: OperatingMode::HighPerformance,
+            full_scale: FullScale::G2,
+            ..Config::default()
+        };
 
-    sensor.init(&mut delay).unwrap();
-    sensor.configure(&config).unwrap();
-    let mg = sensor.read_acceleration_mg(&config).unwrap();
-    let i2c = sensor.release();
+        sensor.init(&mut delay).await.unwrap();
+        sensor.configure(&config).await.unwrap();
+        let mg = sensor.read_acceleration_mg(&config).await.unwrap();
+        let i2c = sensor.release();
 
-    assert!((mg[0] - 999.424).abs() < 0.001);
-    assert!(i2c.writes().contains(&Vec::from([0x25, 0x00])));
-    assert!(i2c.writes().contains(&Vec::from([0x20, 0x44])));
-    assert!(i2c.events.iter().all(|event| matches!(
-        event,
-        Event::Write { address: 0x19, .. } | Event::Read { address: 0x19, .. }
-    )));
+        assert!((mg[0] - 999.424).abs() < 0.001);
+        assert!(i2c.writes().contains(&Vec::from([0x25, 0x00])));
+        assert!(i2c.writes().contains(&Vec::from([0x20, 0x44])));
+        assert!(i2c.events.iter().all(|event| matches!(
+            event,
+            Event::Write { address: 0x19, .. } | Event::Read { address: 0x19, .. }
+        )));
+    })
 }
 
 #[test]
 fn wake_on_motion_setup_for_an_active_low_latched_pin() {
-    let mut sensor = Lis2dw12::new(MockI2c::new([
-        Vec::from([0x00]), // CTRL3
-        Vec::from([0x00]), // CTRL4
-        Vec::from([0x00]), // CTRL7
-        Vec::from([0x00]), // ALL_INT_SRC
-    ]));
-    let pins = InterruptPinConfig {
-        polarity: InterruptPolarity::ActiveLow,
-        output: InterruptOutput::PushPull,
-        mode: InterruptMode::Latched,
-    };
-    let wake = WakeUpConfig::from_milli_g(FullScale::G2, 500, 1).unwrap();
+    block_on(async {
+        let mut sensor = Lis2dw12::new(MockI2c::new([
+            Vec::from([0x00]), // CTRL3
+            Vec::from([0x00]), // CTRL4
+            Vec::from([0x00]), // CTRL7
+            Vec::from([0x00]), // ALL_INT_SRC
+        ]));
+        let pins = InterruptPinConfig {
+            polarity: InterruptPolarity::ActiveLow,
+            output: InterruptOutput::PushPull,
+            mode: InterruptMode::Latched,
+        };
+        let wake = WakeUpConfig::from_milli_g(FullScale::G2, 500, 1).unwrap();
 
-    sensor.set_interrupt_pin_config(&pins).unwrap();
-    sensor.enable_wake_up_interrupt(&wake).unwrap();
+        sensor.set_interrupt_pin_config(&pins).await.unwrap();
+        sensor.enable_wake_up_interrupt(&wake).await.unwrap();
 
-    assert_eq!(
-        sensor.release().writes(),
-        Vec::from([
-            Vec::from([0x22, 0x18]),
-            Vec::from([0x34, 0x10]),
-            Vec::from([0x35, 0x20]),
-            Vec::from([0x23, 0x20]),
-            Vec::from([0x3F, 0x20]),
-        ])
-    );
+        assert_eq!(
+            sensor.release().writes(),
+            Vec::from([
+                Vec::from([0x22, 0x18]),
+                Vec::from([0x34, 0x10]),
+                Vec::from([0x35, 0x20]),
+                Vec::from([0x23, 0x20]),
+                Vec::from([0x3F, 0x20]),
+            ])
+        );
+    })
 }
 
 #[test]
 fn errors_are_visible_to_callers() {
-    let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([0x00])]));
-    assert!(matches!(
-        sensor.check_who_am_i(),
-        Err(Error::UnexpectedChipId(0x00))
-    ));
-    let mut sensor = Lis2dw12::new(MockI2c::failing_writes());
-    assert!(matches!(sensor.write_register(0x20, 0), Err(Error::Bus(_))));
-}
-
-#[cfg(feature = "async")]
-#[test]
-fn async_flow_matches_blocking() {
-    let reads = || {
-        [
-            Vec::from([0x04]),
-            Vec::from([0x44]),
-            Vec::from([0x00, 0x40, 0x00, 0xC0, 0x04, 0x00]),
-        ]
-    };
-    let mut blocking = Lis2dw12::new(MockI2c::new(reads()));
-    let mut delay = MockDelay::default();
-    blocking.init(&mut delay).unwrap();
-    let a = blocking.read_acceleration().unwrap();
-
-    let mut sensor = Lis2dw12::new(MockI2c::new(reads()));
-    let mut async_delay = MockAsyncDelay::default();
-    block_on(sensor.init_async(&mut async_delay)).unwrap();
-    assert_eq!(block_on(sensor.read_acceleration_async()).unwrap(), a);
-    assert_eq!(blocking.release().events, sensor.release().events);
-    assert_eq!(delay.delayed_ms, async_delay.delayed_ms);
+    block_on(async {
+        let mut sensor = Lis2dw12::new(MockI2c::new([Vec::from([0x00])]));
+        assert!(matches!(
+            sensor.check_who_am_i().await,
+            Err(Error::UnexpectedChipId(0x00))
+        ));
+        let mut sensor = Lis2dw12::new(MockI2c::failing_writes());
+        assert!(matches!(
+            sensor.write_register(0x20, 0).await,
+            Err(Error::Bus(_))
+        ));
+    })
 }

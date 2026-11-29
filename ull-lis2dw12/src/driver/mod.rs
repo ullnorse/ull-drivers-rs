@@ -1,7 +1,4 @@
-mod blocking;
-
-#[cfg(feature = "async")]
-mod r#async;
+mod io;
 
 use crate::types::Address;
 
@@ -47,7 +44,7 @@ const CTRL1_ODR_MASK: u8 = 0xF0;
 const SOFT_RESET_POLL_MS: u32 = 1;
 const SOFT_RESET_POLL_ATTEMPTS: u32 = 10;
 
-/// ST LIS2DW12 embedded-hal 1.0 I2C driver.
+/// ST LIS2DW12 embedded-hal-async 1.0 I2C driver.
 ///
 /// Typical flow: [`Self::init`], [`Self::configure`], then
 /// [`Self::read_acceleration_mg`]. For deep-sleep wake on INT1 call
