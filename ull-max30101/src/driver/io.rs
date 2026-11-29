@@ -46,6 +46,14 @@ where
     /// [`Error::NotConfigured`] until then. The datasheet gives no reset
     /// duration (p. 19). Returns [`Error::ResetTimeout`] after 10 polls. A
     /// reset does not raise PWR_RDY.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the MODE write, the reset still runs and the
+    /// registers go back to their power-on state. The stored FIFO layout is already
+    /// cleared, so [`Self::read_fifo`] returns [`Error::NotConfigured`]. The
+    /// datasheet gives no reset time: poll MODE until RESET reads 0 (this method
+    /// polls every millisecond, up to 10 times), then call [`Self::configure`].
     pub async fn reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: DelayNs,
@@ -62,6 +70,12 @@ where
     }
 
     /// Resets the device and checks PART_ID.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the reset it behaves like [`Self::reset`]:
+    /// poll MODE until RESET reads 0, then call [`Self::configure`]. Dropped after
+    /// that, nothing is left running; call `init` again.
     pub async fn init<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: DelayNs,
@@ -81,6 +95,14 @@ where
     ///
     /// Returns [`Error::InvalidConfig`] without touching the bus unless
     /// [`Config::is_valid`]. After a bus error the stored layout is cleared.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. This is several writes. Dropped part way, the device holds a
+    /// partial configuration and the stored FIFO layout is cleared, so
+    /// [`Self::read_fifo`] returns [`Error::NotConfigured`]. If the MODE write
+    /// already went out, the device is running and its FIFO is filling. Call
+    /// `configure` again; it rewrites everything and clears the FIFO pointers.
     pub async fn configure(&mut self, config: &Config) -> Result<(), I2C::Error> {
         if !config.is_valid() {
             return Err(Error::InvalidConfig);
@@ -182,6 +204,13 @@ where
     /// FIFO. Samples are decoded with the layout the last
     /// [`Self::configure`] set; returns [`Error::NotConfigured`] without
     /// touching the bus if there is none.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. The device keeps sampling into its FIFO. Dropped after some
+    /// FIFO_DATA transfers, the samples already read are gone, because the read
+    /// pointer advances per sample, and the interrupt flags are cleared. Call
+    /// [`Self::fifo_status`] to see what is left before reading again.
     pub async fn read_fifo(&mut self, samples: &mut [Sample]) -> Result<FifoRead, I2C::Error> {
         let format = self.format.ok_or(Error::NotConfigured)?;
         let status = self.fifo_status().await?;
@@ -211,6 +240,15 @@ where
     /// own flags, so a pending A_FULL or PPG_RDY in status 1 survives.
     ///
     /// Returns [`Error::TemperatureTimeout`] if DIE_TEMP_RDY never sets.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the conversion started, it keeps running
+    /// (typically 29 ms, polled for up to 100 ms here) and the result is lost.
+    /// Interrupt enable 2 is left with DIE_TEMP_RDY enabled instead of restored, so
+    /// INT can assert when the conversion ends. Wait 100 ms, read interrupt status 2
+    /// to clear DIE_TEMP_RDY, and write interrupt enable 2 (register `0x03`) back to
+    /// the value you want.
     pub async fn read_die_temperature<D>(
         &mut self,
         delay: &mut D,

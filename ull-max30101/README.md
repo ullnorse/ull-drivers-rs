@@ -102,3 +102,20 @@ ull-max30101 = { version = "0.1.0", features = ["defmt"] }
   and varies strongly between parts. The green LED exists on the MAX30101
   only and is driven by both LED3_PA and LED4_PA (Table 9); the driver writes
   the green amplitude to both.
+
+## Cancellation
+
+The bus methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. A dropped call does not stop work the sensor already
+started:
+
+| Method | Dropped after the first write |
+|---|---|
+| `reset` | reset still runs, stored layout cleared; poll MODE until RESET reads 0, then `configure` |
+| `init` | as `reset`; after the reset, call `init` again |
+| `configure` | configuration partial, stored layout cleared, sensor may already be running; call `configure` again |
+| `read_fifo` | sensor keeps sampling; samples already read are gone; check `fifo_status` |
+| `read_die_temperature` | conversion finishes, result lost, DIE_TEMP_RDY left enabled; wait 100 ms, read interrupt status 2, restore interrupt enable 2 |
+
+The other methods are single transfers or a read followed by one write. The raw
+escape hatches leave sequencing to the caller.
