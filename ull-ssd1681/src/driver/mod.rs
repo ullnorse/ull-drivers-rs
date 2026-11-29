@@ -1,7 +1,4 @@
-mod blocking;
-
-#[cfg(feature = "async")]
-mod r#async;
+mod io;
 
 use crate::types::Config;
 

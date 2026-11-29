@@ -12,7 +12,6 @@ use super::{
     UPDATE_LOAD_LUT, UPDATE_PARTIAL,
 };
 
-#[cfg(feature = "async")]
 impl<SPI, DC, RST, BUSY, DELAY> Ssd1681<SPI, DC, RST, BUSY, DELAY>
 where
     SPI: SpiDevice,
@@ -24,7 +23,7 @@ where
     /// Pulses the hardware reset pin: low, wait, high, wait (panel datasheet
     /// p.31 step 2). This is also the only way out of deep sleep
     /// (SSD1681 p.23).
-    pub async fn hardware_reset_async(&mut self) -> Result<(), SPI::Error> {
+    pub async fn hardware_reset(&mut self) -> Result<(), SPI::Error> {
         self.rst.set_low().map_err(|_| Error::Pin(Pin::Reset))?;
         self.delay.delay_ms(RESET_MS).await;
         self.rst.set_high().map_err(|_| Error::Pin(Pin::Reset))?;
@@ -37,17 +36,15 @@ where
     ///
     /// The RAM fill overwrites the "previous image" RAM. After a deep sleep
     /// that kept RAM, use [`wake_async`](Self::wake_async) instead.
-    pub async fn init_async(&mut self) -> Result<(), SPI::Error> {
-        self.reset_and_configure_async().await?;
-        self.write_command_async(CMD_AUTO_FILL_BW, &AUTO_FILL_WHITE)
+    pub async fn init(&mut self) -> Result<(), SPI::Error> {
+        self.reset_and_configure().await?;
+        self.write_command(CMD_AUTO_FILL_BW, &AUTO_FILL_WHITE)
             .await?;
-        self.wait_until_idle_async(self.config.command_timeout_ms)
+        self.wait_until_idle(self.config.command_timeout_ms).await?;
+        self.write_command(CMD_AUTO_FILL_RED, &AUTO_FILL_WHITE)
             .await?;
-        self.write_command_async(CMD_AUTO_FILL_RED, &AUTO_FILL_WHITE)
-            .await?;
-        self.wait_until_idle_async(self.config.command_timeout_ms)
-            .await?;
-        self.load_lut_async().await
+        self.wait_until_idle(self.config.command_timeout_ms).await?;
+        self.load_lut().await
     }
 
     /// Resets the controller and sends the init sequence without touching RAM.
@@ -55,22 +52,20 @@ where
     /// Use after [`deep_sleep_async`](Self::deep_sleep_async) with
     /// [`DeepSleepMode::Mode1`] to keep the previous image. Whether a hardware
     /// reset itself leaves RAM intact is not stated in either datasheet.
-    pub async fn wake_async(&mut self) -> Result<(), SPI::Error> {
-        self.reset_and_configure_async().await?;
-        self.load_lut_async().await
+    pub async fn wake(&mut self) -> Result<(), SPI::Error> {
+        self.reset_and_configure().await?;
+        self.load_lut().await
     }
 
     /// Sets both RAMs to white and runs a full refresh.
-    pub async fn clear_async(&mut self) -> Result<(), SPI::Error> {
-        self.write_command_async(CMD_AUTO_FILL_BW, &AUTO_FILL_WHITE)
+    pub async fn clear(&mut self) -> Result<(), SPI::Error> {
+        self.write_command(CMD_AUTO_FILL_BW, &AUTO_FILL_WHITE)
             .await?;
-        self.wait_until_idle_async(self.config.command_timeout_ms)
+        self.wait_until_idle(self.config.command_timeout_ms).await?;
+        self.write_command(CMD_AUTO_FILL_RED, &AUTO_FILL_WHITE)
             .await?;
-        self.write_command_async(CMD_AUTO_FILL_RED, &AUTO_FILL_WHITE)
-            .await?;
-        self.wait_until_idle_async(self.config.command_timeout_ms)
-            .await?;
-        self.full_refresh_async().await
+        self.wait_until_idle(self.config.command_timeout_ms).await?;
+        self.full_refresh().await
     }
 
     /// Writes a frame to the black/white RAM (`0x24`), the new image.
@@ -78,27 +73,26 @@ where
     /// Byte `y * 25 + x / 8` holds pixel `(x, y)` in bit `7 - x % 8`. A set
     /// bit is white, a clear bit is black (SSD1681 datasheet p.26, panel
     /// datasheet p.14).
-    pub async fn write_frame_async(&mut self, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
-        self.write_ram_async(CMD_WRITE_BW_RAM, frame).await
+    pub async fn write_frame(&mut self, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
+        self.write_ram(CMD_WRITE_BW_RAM, frame).await
     }
 
     /// Writes a frame to the `0x26` RAM, the "previous image" that a partial
     /// refresh compares against.
-    pub async fn write_previous_frame_async(
+    pub async fn write_previous_frame(
         &mut self,
         frame: &[u8; FRAME_LEN],
     ) -> Result<(), SPI::Error> {
-        self.write_ram_async(CMD_WRITE_RED_RAM, frame).await
+        self.write_ram(CMD_WRITE_RED_RAM, frame).await
     }
 
     /// Refreshes the panel with the full waveform (about 2 s, flickers).
-    pub async fn full_refresh_async(&mut self) -> Result<(), SPI::Error> {
-        self.write_command_async(CMD_BORDER, &BORDER_FULL_DATA)
+    pub async fn full_refresh(&mut self) -> Result<(), SPI::Error> {
+        self.write_command(CMD_BORDER, &BORDER_FULL_DATA).await?;
+        self.write_command(CMD_DISPLAY_UPDATE_2, &UPDATE_FULL)
             .await?;
-        self.write_command_async(CMD_DISPLAY_UPDATE_2, &UPDATE_FULL)
-            .await?;
-        self.write_command_async(CMD_MASTER_ACTIVATION, &[]).await?;
-        self.wait_until_idle_async(self.config.full_refresh_timeout_ms)
+        self.write_command(CMD_MASTER_ACTIVATION, &[]).await?;
+        self.wait_until_idle(self.config.full_refresh_timeout_ms)
             .await
     }
 
@@ -109,22 +103,21 @@ where
     /// `0x26`. After the refresh, write the new image to `0x26` as well
     /// ([`write_previous_frame_async`](Self::write_previous_frame_async)), or use
     /// [`display_partial_async`](Self::display_partial_async).
-    pub async fn partial_refresh_async(&mut self) -> Result<(), SPI::Error> {
-        self.write_command_async(CMD_BORDER, &BORDER_PARTIAL_DATA)
+    pub async fn partial_refresh(&mut self) -> Result<(), SPI::Error> {
+        self.write_command(CMD_BORDER, &BORDER_PARTIAL_DATA).await?;
+        self.write_command(CMD_DISPLAY_UPDATE_2, &UPDATE_PARTIAL)
             .await?;
-        self.write_command_async(CMD_DISPLAY_UPDATE_2, &UPDATE_PARTIAL)
-            .await?;
-        self.write_command_async(CMD_MASTER_ACTIVATION, &[]).await?;
-        self.wait_until_idle_async(self.config.partial_refresh_timeout_ms)
+        self.write_command(CMD_MASTER_ACTIVATION, &[]).await?;
+        self.wait_until_idle(self.config.partial_refresh_timeout_ms)
             .await
     }
 
     /// Writes `frame` to both RAMs and runs a full refresh. Afterwards a
     /// partial refresh has a valid previous image.
-    pub async fn display_full_async(&mut self, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
-        self.write_frame_async(frame).await?;
-        self.write_previous_frame_async(frame).await?;
-        self.full_refresh_async().await
+    pub async fn display_full(&mut self, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
+        self.write_frame(frame).await?;
+        self.write_previous_frame(frame).await?;
+        self.full_refresh().await
     }
 
     /// Writes `frame` as the new image, runs a partial refresh, then copies
@@ -132,13 +125,10 @@ where
     ///
     /// The panel datasheet recommends a full refresh after 5 consecutive
     /// partial refreshes (p.22, [`PARTIALS_BEFORE_FULL`](crate::PARTIALS_BEFORE_FULL)).
-    pub async fn display_partial_async(
-        &mut self,
-        frame: &[u8; FRAME_LEN],
-    ) -> Result<(), SPI::Error> {
-        self.write_frame_async(frame).await?;
-        self.partial_refresh_async().await?;
-        self.write_previous_frame_async(frame).await
+    pub async fn display_partial(&mut self, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
+        self.write_frame(frame).await?;
+        self.partial_refresh().await?;
+        self.write_previous_frame(frame).await
     }
 
     /// Enters deep sleep (command `0x10`). BUSY stays high, so the driver does
@@ -147,20 +137,15 @@ where
     ///
     /// Mode 1 retains RAM but RAM cannot be accessed; mode 2 does not retain
     /// RAM (SSD1681 datasheet p.36, panel datasheet p.21).
-    pub async fn deep_sleep_async(&mut self, mode: DeepSleepMode) -> Result<(), SPI::Error> {
-        self.write_command_async(CMD_DEEP_SLEEP, &[mode.as_u8()])
-            .await
+    pub async fn deep_sleep(&mut self, mode: DeepSleepMode) -> Result<(), SPI::Error> {
+        self.write_command(CMD_DEEP_SLEEP, &[mode.as_u8()]).await
     }
 
     /// Sends a raw command with its parameter or RAM data bytes.
     ///
     /// The command byte goes out with D/C low, the data (if any) with D/C
     /// high, as two SPI writes.
-    pub async fn write_command_async(
-        &mut self,
-        command: u8,
-        data: &[u8],
-    ) -> Result<(), SPI::Error> {
+    pub async fn write_command(&mut self, command: u8, data: &[u8]) -> Result<(), SPI::Error> {
         self.dc
             .set_low()
             .map_err(|_| Error::Pin(Pin::DataCommand))?;
@@ -176,7 +161,7 @@ where
 
     /// Waits until BUSY is low, polling every millisecond. Returns
     /// [`Error::BusyTimeout`] after `timeout_ms`.
-    pub async fn wait_until_idle_async(&mut self, timeout_ms: u32) -> Result<(), SPI::Error> {
+    pub async fn wait_until_idle(&mut self, timeout_ms: u32) -> Result<(), SPI::Error> {
         let mut waited_ms = 0;
         while self.busy.is_high().map_err(|_| Error::Pin(Pin::Busy))? {
             if waited_ms >= timeout_ms {
@@ -188,35 +173,29 @@ where
         Ok(())
     }
 
-    async fn reset_and_configure_async(&mut self) -> Result<(), SPI::Error> {
-        self.hardware_reset_async().await?;
-        self.write_command_async(CMD_SW_RESET, &[]).await?;
+    async fn reset_and_configure(&mut self) -> Result<(), SPI::Error> {
+        self.hardware_reset().await?;
+        self.write_command(CMD_SW_RESET, &[]).await?;
         self.delay.delay_ms(SW_RESET_WAIT_MS).await;
-        self.wait_until_idle_async(self.config.command_timeout_ms)
-            .await?;
+        self.wait_until_idle(self.config.command_timeout_ms).await?;
         for (command, data) in CONFIG_SEQUENCE {
-            self.write_command_async(command, data).await?;
+            self.write_command(command, data).await?;
         }
         Ok(())
     }
 
-    async fn load_lut_async(&mut self) -> Result<(), SPI::Error> {
-        self.write_command_async(CMD_DISPLAY_UPDATE_2, &UPDATE_LOAD_LUT)
+    async fn load_lut(&mut self) -> Result<(), SPI::Error> {
+        self.write_command(CMD_DISPLAY_UPDATE_2, &UPDATE_LOAD_LUT)
             .await?;
-        self.write_command_async(CMD_MASTER_ACTIVATION, &[]).await?;
-        self.wait_until_idle_async(self.config.command_timeout_ms)
-            .await
+        self.write_command(CMD_MASTER_ACTIVATION, &[]).await?;
+        self.wait_until_idle(self.config.command_timeout_ms).await
     }
 
-    async fn write_ram_async(
-        &mut self,
-        command: u8,
-        frame: &[u8; FRAME_LEN],
-    ) -> Result<(), SPI::Error> {
-        self.write_command_async(CMD_RAM_X_COUNTER, &RAM_X_COUNTER_START)
+    async fn write_ram(&mut self, command: u8, frame: &[u8; FRAME_LEN]) -> Result<(), SPI::Error> {
+        self.write_command(CMD_RAM_X_COUNTER, &RAM_X_COUNTER_START)
             .await?;
-        self.write_command_async(CMD_RAM_Y_COUNTER, &RAM_Y_COUNTER_START)
+        self.write_command(CMD_RAM_Y_COUNTER, &RAM_Y_COUNTER_START)
             .await?;
-        self.write_command_async(command, frame).await
+        self.write_command(command, frame).await
     }
 }

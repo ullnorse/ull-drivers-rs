@@ -1,17 +1,14 @@
 extern crate std;
 
 use super::*;
-#[cfg(feature = "async")]
 use core::{
     future::Future,
     task::{Context, Poll, Waker},
 };
-use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
-use embedded_hal::spi::{ErrorKind, ErrorType, Operation, SpiDevice};
+use embedded_hal_async::spi::{ErrorKind, ErrorType};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-#[cfg(feature = "async")]
 use std::pin::pin;
 use std::rc::Rc;
 use std::vec;
@@ -31,7 +28,7 @@ type Log = Rc<RefCell<Vec<Event>>>;
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 struct MockError;
 
-impl embedded_hal::spi::Error for MockError {
+impl embedded_hal_async::spi::Error for MockError {
     fn kind(&self) -> ErrorKind {
         ErrorKind::Other
     }
@@ -52,24 +49,6 @@ impl ErrorType for MockSpi {
     type Error = MockError;
 }
 
-impl SpiDevice for MockSpi {
-    fn transaction(
-        &mut self,
-        operations: &mut [Operation<'_, u8>],
-    ) -> core::result::Result<(), MockError> {
-        if self.fail {
-            return Err(MockError);
-        }
-        for operation in operations {
-            if let Operation::Write(bytes) = operation {
-                self.log.borrow_mut().push(Event::Spi(bytes.to_vec()));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "async")]
 impl embedded_hal_async::spi::SpiDevice for MockSpi {
     async fn transaction(
         &mut self,
@@ -149,17 +128,6 @@ struct MockDelay {
     log: Log,
 }
 
-impl DelayNs for MockDelay {
-    fn delay_ns(&mut self, ns: u32) {
-        self.log.borrow_mut().push(Event::DelayMs(ns / 1_000_000));
-    }
-
-    fn delay_ms(&mut self, ms: u32) {
-        self.log.borrow_mut().push(Event::DelayMs(ms));
-    }
-}
-
-#[cfg(feature = "async")]
 impl embedded_hal_async::delay::DelayNs for MockDelay {
     async fn delay_ns(&mut self, ns: u32) {
         self.log.borrow_mut().push(Event::DelayMs(ns / 1_000_000));
@@ -326,186 +294,221 @@ fn deep_sleep_mode_codes() {
 
 #[test]
 fn init_sends_reset_config_fill_and_lut_load() {
-    let (mut epd, log) = driver();
-    epd.init().unwrap();
-    assert_eq!(
-        take(&log),
-        join(&[reset_and_config(), auto_fill(), load_lut()])
-    );
+    block_on(async {
+        let (mut epd, log) = driver();
+        epd.init().await.unwrap();
+        assert_eq!(
+            take(&log),
+            join(&[reset_and_config(), auto_fill(), load_lut()])
+        );
+    })
 }
 
 #[test]
 fn wake_skips_the_ram_fill() {
-    let (mut epd, log) = driver();
-    epd.wake().unwrap();
-    assert_eq!(take(&log), join(&[reset_and_config(), load_lut()]));
+    block_on(async {
+        let (mut epd, log) = driver();
+        epd.wake().await.unwrap();
+        assert_eq!(take(&log), join(&[reset_and_config(), load_lut()]));
+    })
 }
 
 #[test]
 fn clear_fills_both_rams_white_then_refreshes() {
-    let (mut epd, log) = driver();
-    epd.clear().unwrap();
-    assert_eq!(take(&log), join(&[auto_fill(), full_refresh_events()]));
+    block_on(async {
+        let (mut epd, log) = driver();
+        epd.clear().await.unwrap();
+        assert_eq!(take(&log), join(&[auto_fill(), full_refresh_events()]));
+    })
 }
 
 #[test]
 fn write_frame_targets_bw_ram_with_cursor_reset() {
-    let (mut epd, log) = driver();
-    let frame = test_frame();
-    epd.write_frame(&frame).unwrap();
-    assert_eq!(take(&log), ram_write(0x24, &frame));
+    block_on(async {
+        let (mut epd, log) = driver();
+        let frame = test_frame();
+        epd.write_frame(&frame).await.unwrap();
+        assert_eq!(take(&log), ram_write(0x24, &frame));
+    })
 }
 
 #[test]
 fn write_previous_frame_targets_red_ram() {
-    let (mut epd, log) = driver();
-    let frame = test_frame();
-    epd.write_previous_frame(&frame).unwrap();
-    assert_eq!(take(&log), ram_write(0x26, &frame));
+    block_on(async {
+        let (mut epd, log) = driver();
+        let frame = test_frame();
+        epd.write_previous_frame(&frame).await.unwrap();
+        assert_eq!(take(&log), ram_write(0x26, &frame));
+    })
 }
 
 #[test]
 fn full_refresh_sequence() {
-    let (mut epd, log) = driver();
-    epd.full_refresh().unwrap();
-    assert_eq!(take(&log), full_refresh_events());
+    block_on(async {
+        let (mut epd, log) = driver();
+        epd.full_refresh().await.unwrap();
+        assert_eq!(take(&log), full_refresh_events());
+    })
 }
 
 #[test]
 fn partial_refresh_sequence() {
-    let (mut epd, log) = driver();
-    epd.partial_refresh().unwrap();
-    assert_eq!(take(&log), partial_refresh_events());
+    block_on(async {
+        let (mut epd, log) = driver();
+        epd.partial_refresh().await.unwrap();
+        assert_eq!(take(&log), partial_refresh_events());
+    })
 }
 
 #[test]
 fn display_full_writes_both_rams_before_refresh() {
-    let (mut epd, log) = driver();
-    let frame = test_frame();
-    epd.display_full(&frame).unwrap();
-    assert_eq!(
-        take(&log),
-        join(&[
-            ram_write(0x24, &frame),
-            ram_write(0x26, &frame),
-            full_refresh_events()
-        ])
-    );
+    block_on(async {
+        let (mut epd, log) = driver();
+        let frame = test_frame();
+        epd.display_full(&frame).await.unwrap();
+        assert_eq!(
+            take(&log),
+            join(&[
+                ram_write(0x24, &frame),
+                ram_write(0x26, &frame),
+                full_refresh_events()
+            ])
+        );
+    })
 }
 
 #[test]
 fn display_partial_refreshes_then_updates_previous_ram() {
-    let (mut epd, log) = driver();
-    let frame = test_frame();
-    epd.display_partial(&frame).unwrap();
-    assert_eq!(
-        take(&log),
-        join(&[
-            ram_write(0x24, &frame),
-            partial_refresh_events(),
-            ram_write(0x26, &frame)
-        ])
-    );
+    block_on(async {
+        let (mut epd, log) = driver();
+        let frame = test_frame();
+        epd.display_partial(&frame).await.unwrap();
+        assert_eq!(
+            take(&log),
+            join(&[
+                ram_write(0x24, &frame),
+                partial_refresh_events(),
+                ram_write(0x26, &frame)
+            ])
+        );
+    })
 }
 
 #[test]
 fn deep_sleep_sends_mode_and_does_not_wait() {
-    let (mut epd, log) = driver_with(&[], true);
-    epd.deep_sleep(DeepSleepMode::Mode1).unwrap();
-    assert_eq!(take(&log), cmd(0x10, &[0x01]));
-    epd.deep_sleep(DeepSleepMode::Mode2).unwrap();
-    assert_eq!(take(&log), cmd(0x10, &[0x03]));
+    block_on(async {
+        let (mut epd, log) = driver_with(&[], true);
+        epd.deep_sleep(DeepSleepMode::Mode1).await.unwrap();
+        assert_eq!(take(&log), cmd(0x10, &[0x01]));
+        epd.deep_sleep(DeepSleepMode::Mode2).await.unwrap();
+        assert_eq!(take(&log), cmd(0x10, &[0x03]));
+    })
 }
 
 #[test]
 fn busy_wait_polls_until_low() {
-    let (mut epd, log) = driver_with(&[true, true, false], false);
-    epd.wait_until_idle(10).unwrap();
-    assert_eq!(
-        take(&log),
-        vec![
-            Event::Busy(true),
-            Event::DelayMs(1),
-            Event::Busy(true),
-            Event::DelayMs(1),
-            Event::Busy(false),
-        ]
-    );
+    block_on(async {
+        let (mut epd, log) = driver_with(&[true, true, false], false);
+        epd.wait_until_idle(10).await.unwrap();
+        assert_eq!(
+            take(&log),
+            vec![
+                Event::Busy(true),
+                Event::DelayMs(1),
+                Event::Busy(true),
+                Event::DelayMs(1),
+                Event::Busy(false),
+            ]
+        );
+    })
 }
 
 #[test]
 fn busy_timeout_returns_error_after_the_limit() {
-    let (mut epd, log) = driver_with(&[], true);
-    assert_eq!(epd.wait_until_idle(3), Err(Error::BusyTimeout));
-    let events = take(&log);
-    let polls = events
-        .iter()
-        .filter(|e| matches!(e, Event::Busy(_)))
-        .count();
-    let waits: u32 = events
-        .iter()
-        .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
-        .sum();
-    assert_eq!(polls, 4);
-    assert_eq!(waits, 3);
+    block_on(async {
+        let (mut epd, log) = driver_with(&[], true);
+        assert_eq!(epd.wait_until_idle(3).await, Err(Error::BusyTimeout));
+        let events = take(&log);
+        let polls = events
+            .iter()
+            .filter(|e| matches!(e, Event::Busy(_)))
+            .count();
+        let waits: u32 = events
+            .iter()
+            .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
+            .sum();
+        assert_eq!(polls, 4);
+        assert_eq!(waits, 3);
+    })
 }
 
 #[test]
 fn stuck_busy_fails_a_refresh_with_the_refresh_timeout() {
-    let (mut epd, log) = driver_with(&[], true);
-    assert_eq!(epd.full_refresh(), Err(Error::BusyTimeout));
-    let waited: u32 = take(&log)
-        .iter()
-        .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
-        .sum();
-    assert_eq!(waited, Config::default().full_refresh_timeout_ms);
+    block_on(async {
+        let (mut epd, log) = driver_with(&[], true);
+        assert_eq!(epd.full_refresh().await, Err(Error::BusyTimeout));
+        let waited: u32 = take(&log)
+            .iter()
+            .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
+            .sum();
+        assert_eq!(waited, Config::default().full_refresh_timeout_ms);
+    })
 }
 
 #[test]
 fn bus_error_is_reported() {
-    let failures = Failures {
-        spi: true,
-        ..Failures::default()
-    };
-    let (mut epd, _log) = build(&[], false, failures, Config::default());
-    assert_eq!(epd.write_command(0x12, &[]), Err(Error::Bus(MockError)));
+    block_on(async {
+        let failures = Failures {
+            spi: true,
+            ..Failures::default()
+        };
+        let (mut epd, _log) = build(&[], false, failures, Config::default());
+        assert_eq!(
+            epd.write_command(0x12, &[]).await,
+            Err(Error::Bus(MockError))
+        );
+    })
 }
 
 #[test]
 fn pin_errors_name_the_pin() {
-    let failures = Failures {
-        dc: true,
-        ..Failures::default()
-    };
-    let (mut epd, _log) = build(&[], false, failures, Config::default());
-    assert_eq!(
-        epd.write_command(0x12, &[]),
-        Err(Error::Pin(Pin::DataCommand))
-    );
+    block_on(async {
+        let failures = Failures {
+            dc: true,
+            ..Failures::default()
+        };
+        let (mut epd, _log) = build(&[], false, failures, Config::default());
+        assert_eq!(
+            epd.write_command(0x12, &[]).await,
+            Err(Error::Pin(Pin::DataCommand))
+        );
 
-    let failures = Failures {
-        rst: true,
-        ..Failures::default()
-    };
-    let (mut epd, _log) = build(&[], false, failures, Config::default());
-    assert_eq!(epd.hardware_reset(), Err(Error::Pin(Pin::Reset)));
+        let failures = Failures {
+            rst: true,
+            ..Failures::default()
+        };
+        let (mut epd, _log) = build(&[], false, failures, Config::default());
+        assert_eq!(epd.hardware_reset().await, Err(Error::Pin(Pin::Reset)));
+    })
 }
 
 #[test]
 fn custom_config_sets_timeouts() {
-    let config = Config {
-        command_timeout_ms: 5,
-        full_refresh_timeout_ms: 7,
-        partial_refresh_timeout_ms: 9,
-    };
-    let (mut epd, log) = build(&[], true, Failures::default(), config);
-    assert_eq!(epd.config(), config);
-    assert_eq!(epd.partial_refresh(), Err(Error::BusyTimeout));
-    let waited: u32 = take(&log)
-        .iter()
-        .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
-        .sum();
-    assert_eq!(waited, 9);
+    block_on(async {
+        let config = Config {
+            command_timeout_ms: 5,
+            full_refresh_timeout_ms: 7,
+            partial_refresh_timeout_ms: 9,
+        };
+        let (mut epd, log) = build(&[], true, Failures::default(), config);
+        assert_eq!(epd.config(), config);
+        assert_eq!(epd.partial_refresh().await, Err(Error::BusyTimeout));
+        let waited: u32 = take(&log)
+            .iter()
+            .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
+            .sum();
+        assert_eq!(waited, 9);
+    })
 }
 
 #[test]
@@ -517,7 +520,6 @@ fn error_display_is_readable() {
     );
 }
 
-#[cfg(feature = "async")]
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut context = Context::from_waker(Waker::noop());
     let mut future = pin!(future);
@@ -528,41 +530,10 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-#[cfg(feature = "async")]
 #[test]
-fn async_traffic_matches_blocking() {
-    let frame = test_frame();
-
-    let (mut blocking, blocking_log) = driver();
-    blocking.init().unwrap();
-    blocking.display_full(&frame).unwrap();
-    blocking.display_partial(&frame).unwrap();
-    blocking.clear().unwrap();
-    blocking.deep_sleep(DeepSleepMode::Mode1).unwrap();
-    blocking.wake().unwrap();
-
-    let (mut asynchronous, async_log) = driver();
+fn partial_refresh_busy_timeout() {
     block_on(async {
-        asynchronous.init_async().await.unwrap();
-        asynchronous.display_full_async(&frame).await.unwrap();
-        asynchronous.display_partial_async(&frame).await.unwrap();
-        asynchronous.clear_async().await.unwrap();
-        asynchronous
-            .deep_sleep_async(DeepSleepMode::Mode1)
-            .await
-            .unwrap();
-        asynchronous.wake_async().await.unwrap();
-    });
-
-    assert_eq!(take(&async_log), take(&blocking_log));
-}
-
-#[cfg(feature = "async")]
-#[test]
-fn async_busy_timeout() {
-    let (mut epd, _log) = driver_with(&[], true);
-    assert_eq!(
-        block_on(epd.partial_refresh_async()),
-        Err(Error::BusyTimeout)
-    );
+        let (mut epd, _log) = driver_with(&[], true);
+        assert_eq!(epd.partial_refresh().await, Err(Error::BusyTimeout));
+    })
 }

@@ -1,14 +1,14 @@
 # ull-ssd1681
 
 `no_std` Rust driver for the SSD1681 e-paper controller on the Good Display
-GDEY0154D67 panel (200x200, black/white), using `embedded-hal` 1.0.
+GDEY0154D67 panel (200x200, black/white), using `embedded-hal-async` 1.0.
 
 ## Transport
 
 4-wire SPI, write only (the panel's SPI mode 0, at most 20 MHz write clock per
 the SSD1681 datasheet p.37). The driver takes:
 
-- an `embedded_hal::spi::SpiDevice` (chip select is the `SpiDevice`'s job)
+- an `embedded_hal_async::spi::SpiDevice` (chip select is the `SpiDevice`'s job)
 - `OutputPin` for D/C and RST
 - `InputPin` for BUSY (high while busy)
 - `DelayNs`
@@ -18,7 +18,7 @@ the SSD1681 datasheet p.37). The driver takes:
 ```rust,no_run
 use ull_ssd1681::{DeepSleepMode, FRAME_LEN, Ssd1681};
 
-fn show<SPI, DC, RST, BUSY, DELAY>(
+async fn show<SPI, DC, RST, BUSY, DELAY>(
     spi: SPI,
     dc: DC,
     rst: RST,
@@ -26,23 +26,23 @@ fn show<SPI, DC, RST, BUSY, DELAY>(
     delay: DELAY,
 ) -> Result<(), ull_ssd1681::Error<SPI::Error>>
 where
-    SPI: embedded_hal::spi::SpiDevice,
+    SPI: embedded_hal_async::spi::SpiDevice,
     DC: embedded_hal::digital::OutputPin,
     RST: embedded_hal::digital::OutputPin,
     BUSY: embedded_hal::digital::InputPin,
-    DELAY: embedded_hal::delay::DelayNs,
+    DELAY: embedded_hal_async::delay::DelayNs,
 {
     let mut epd = Ssd1681::new(spi, dc, rst, busy, delay);
-    epd.init()?;
+    epd.init().await?;
 
     let mut frame = [0xFF; FRAME_LEN]; // all white
     frame[0] = 0x7F; // pixel (0, 0) black
-    epd.display_full(&frame)?;
+    epd.display_full(&frame).await?;
 
     frame[1] = 0x00; // pixels (8..16, 0) black
-    epd.display_partial(&frame)?;
+    epd.display_partial(&frame).await?;
 
-    epd.deep_sleep(DeepSleepMode::Mode1)?;
+    epd.deep_sleep(DeepSleepMode::Mode1).await?;
     Ok(())
 }
 ```
@@ -80,10 +80,11 @@ when the limit in `Config` is exceeded. Defaults: 1 s for short commands, 6 s
 for a full refresh (typical 2 s), 1.5 s for a partial refresh (typical
 0.26 s).
 
-## Async
+## Traits
 
-The `async` feature adds `_async` methods using `embedded-hal-async` 1.0
-(`SpiDevice` and `DelayNs`). BUSY is polled through the blocking `InputPin`.
+SPI and delays use `embedded-hal-async` 1.0 (`SpiDevice`, `DelayNs`). The DC
+and RST lines use `embedded-hal` `OutputPin`, and BUSY is polled through
+`embedded-hal` `InputPin`, since neither has an async trait.
 
 ## Datasheet notes
 
