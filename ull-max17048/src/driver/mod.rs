@@ -1,7 +1,4 @@
-mod blocking;
-
-#[cfg(feature = "async")]
-mod r#async;
+mod io;
 
 use crate::types::Address;
 
@@ -28,7 +25,7 @@ const HIBRT_DISABLE: u16 = 0x0000;
 const HIBRT_ALWAYS: u16 = 0xFFFF;
 const HIBRT_DEFAULT: u16 = 0x8030;
 
-/// Maxim MAX17048 single-cell fuel gauge, embedded-hal 1.0 I2C driver.
+/// Maxim MAX17048 single-cell fuel gauge, embedded-hal-async 1.0 I2C driver.
 ///
 /// The driver never delays, so it needs no timer. VCELL updates every 250 ms
 /// in active mode and every 45 s in hibernate mode; the first SOC value is

@@ -1,7 +1,7 @@
 # ull-max17048
 
 `no_std` Rust driver for the Maxim MAX17048 single-cell ModelGauge fuel gauge
-using `embedded-hal` 1.0 I2C traits.
+using `embedded-hal-async` 1.0 I2C traits.
 
 The address is fixed at `0x36`. Written against the MAX17048/MAX17049 datasheet.
 
@@ -14,30 +14,30 @@ The address is fixed at `0x36`. Written against the MAX17048/MAX17049 datasheet.
   alert, status flags, and a single `clear_alert` call
 - Hibernate control (`HIBRT`) and sleep mode
 - Raw 16-bit register read/write
-- `no_std`, optional `async` and `defmt`
+- `no_std`, async, optional `defmt`
 
 ## Usage
 
 ```rust,no_run
 use ull_max17048::{Max17048, VoltageAlert};
 
-fn setup<I2C: embedded_hal::i2c::I2c>(
+async fn setup<I2C: embedded_hal_async::i2c::I2c>(
     i2c: I2C,
 ) -> Result<u16, ull_max17048::Error<I2C::Error>> {
     let mut gauge = Max17048::new(i2c);
-    gauge.set_low_soc_threshold(10)?;
-    gauge.set_voltage_alert(VoltageAlert { min_mv: 3300, max_mv: 4300 })?;
-    gauge.soc_hundredths()
+    gauge.set_low_soc_threshold(10).await?;
+    gauge.set_voltage_alert(VoltageAlert { min_mv: 3300, max_mv: 4300 }).await?;
+    gauge.soc_hundredths().await
 }
 ```
 
 Before deep sleep, deassert the ALRT pin:
 
 ```rust,no_run
-fn before_sleep<I2C: embedded_hal::i2c::I2c>(
+async fn before_sleep<I2C: embedded_hal_async::i2c::I2c>(
     gauge: &mut ull_max17048::Max17048<I2C>,
 ) -> Result<(), ull_max17048::Error<I2C::Error>> {
-    let pending = gauge.clear_alert()?;
+    let pending = gauge.clear_alert().await?;
     if pending.soc_low() {
         // remember that the battery was low
     }
@@ -48,10 +48,9 @@ fn before_sleep<I2C: embedded_hal::i2c::I2c>(
 ## Optional Features
 
 ```toml
-ull-max17048 = { version = "0.1.0", features = ["async", "defmt"] }
+ull-max17048 = { version = "0.1.0", features = ["defmt"] }
 ```
 
-- `async`: `*_async` methods using `embedded-hal-async` 1.0.
 - `defmt`: derives `defmt::Format` for public data and error types.
 
 ## Hardware Notes
