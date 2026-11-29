@@ -1,0 +1,101 @@
+# ull-max30101
+
+`no_std` Rust driver for the Maxim MAX30101 pulse oximeter and heart-rate
+sensor using `embedded-hal` 1.0 I2C traits. It targets the MikroE Heart rate 4
+click as well as bare modules. The driver reads raw LED samples; it does not
+include an HR or SpO2 algorithm.
+
+The address is fixed at `0x57` (the device has no address pins). Written
+against datasheet 19-8453 Rev 2, 9/18.
+
+## Features
+
+- PART_ID check (`0x15`) and reset with a bounded poll of the RESET bit
+- Typed mode (HR, SpO2, multi-LED with validated slots), ADC range, sample
+  rate, pulse width, LED amplitudes and FIFO config, checked against the
+  datasheet's allowed rate and pulse-width combinations
+- The driver stores the FIFO layout `configure` set, so `read_fifo` always
+  decodes with the right channel count and resolution
+- Interrupt enable and status for A_FULL, PPG_RDY, ALC_OVF, PWR_RDY and
+  DIE_TEMP_RDY
+- Wrap-aware FIFO fill level, FIFO clear, and FIFO reads into a caller
+  buffer as typed samples, with the count of samples lost to overflow (no
+  allocation)
+- Shutdown and wake
+- Die temperature in 1/16 degC steps
+- Raw register read/write
+- `no_std`, optional `async` and `defmt`
+
+## Usage
+
+```rust,no_run
+use embedded_hal::delay::DelayNs;
+use ull_max30101::{Config, FifoRead, Max30101, Sample};
+
+fn read<I2C, D>(i2c: I2C, delay: &mut D) -> Result<FifoRead, ull_max30101::Error<I2C::Error>>
+where
+    I2C: embedded_hal::i2c::I2c,
+    D: DelayNs,
+{
+    let mut sensor = Max30101::new(i2c);
+    sensor.init(delay)?;
+    // Default: SpO2 mode, red and IR, 100 sps, 18-bit, average of 4.
+    sensor.configure(&Config::default())?;
+    delay.delay_ms(500);
+    let mut samples = [Sample::default(); 32];
+    sensor.read_fifo(&mut samples)
+}
+```
+
+## Optional Features
+
+```toml
+ull-max30101 = { version = "0.1.0", features = ["async", "defmt"] }
+```
+
+- `async`: `*_async` methods using `embedded-hal-async` 1.0.
+- `defmt`: derives `defmt::Format` for public data and error types.
+
+## Hardware And Timing Notes
+
+- Supplies (p. 2): VDD 1.7 V to 2.0 V (1.8 V typical) for the core. VLED+
+  3.1 V to 5.0 V for red and IR; 4.5 V to 5.5 V if the green LED is used.
+  INT is open-drain and active low, so it needs a pull-up. Check the supply
+  and I2C levels of your board (for example the MikroE Heart rate 4 click)
+  before wiring.
+- The datasheet gives no reset time. `reset` sets MODE.RESET and polls it
+  every millisecond, up to 10 times (`Error::ResetTimeout`). Reset leaves
+  MODE at `000`, which the datasheet marks "do not use", until `configure`;
+  `read_fifo` returns `Error::NotConfigured` until then.
+- `configure` writes FIFO config, SpO2 config, LED amplitudes, the slots
+  (multi-LED only), clears the FIFO pointers and finally writes MODE, which
+  also leaves shutdown. It is the only way to change mode, since the mode
+  sets the FIFO layout; raw register writes bypass the stored layout. A
+  sample rate that the device would silently lower for the chosen pulse
+  width and LED count is rejected with `Error::InvalidConfig` (Table 12 for
+  one LED, Table 11 for two; for three multi-LED slots, the datasheet has no
+  table and the driver checks Table 11 at twice the rate, a conservative
+  bound).
+- FIFO: 32 samples, 3 bytes per active channel, data left-justified in
+  bits 17:0. `read_fifo` returns right-justified ADC codes, `0..2^bits` for
+  15 to 18 bits. `read_fifo` reads the samples waiting when it reads the
+  pointers, in transfers of at most 48 bytes of whole samples (FIFO_DATA does
+  not auto-increment its address, and the read pointer advances per sample).
+  It also returns OVF_COUNTER as `FifoRead::lost`; the device resets that
+  counter once the read pointer moves, so it is reported nowhere else.
+- Equal read and write pointers mean empty, or full with 32 samples. The
+  driver reports full only when the overflow counter (saturating at 31) is
+  non-zero; a FIFO that is exactly full with nothing lost reads as empty.
+  `AlmostFull` therefore accepts 17 to 31 unread samples, not 32.
+- Reading the interrupt status registers clears the flags. `interrupt_status`
+  returns them once; keep the value. Reading FIFO_DATA also clears **all**
+  flags, not only PPG_RDY (p. 14), so call `interrupt_status` before
+  `read_fifo`.
+- `read_die_temperature` triggers a conversion (29 ms typical) and polls the
+  self-clearing TEMP_EN bit every 5 ms for up to 100 ms
+  (`Error::TemperatureTimeout`). It leaves the interrupt status alone, but
+  reading TFRAC clears DIE_TEMP_RDY.
+- LED current is about 0.2 mA per step, 51.0 mA typical at `0xFF` (Table 8),
+  and varies strongly between parts. The green LED exists on the MAX30101
+  only and is driven by both LED3_PA and LED4_PA (Table 9); the driver writes
+  the green amplitude to both.

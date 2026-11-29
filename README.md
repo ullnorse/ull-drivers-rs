@@ -25,6 +25,7 @@ ull-drivers-rs/
 │   ├── ull-bmp580/
 │   ├── ull-lis2dw12/
 │   ├── ull-max17048/
+│   ├── ull-max30101/
 │   ├── ull-sht3x/
 │   ├── ull-sht4x/
 │   ├── ull-ssd1306/
@@ -39,6 +40,7 @@ ull-drivers-rs/
 
 - `drivers/ull-bmp580`: `embedded-hal` 1.0 I2C driver for the Bosch BMP580 pressure and temperature sensor.
 - `drivers/ull-max17048`: `embedded-hal` 1.0 I2C driver for the Maxim MAX17048 single-cell fuel gauge.
+- `drivers/ull-max30101`: `embedded-hal` 1.0 I2C driver for the Maxim MAX30101 pulse oximeter and heart-rate sensor.
 - `drivers/ull-lis2dw12`: `embedded-hal` 1.0 I2C driver for the ST LIS2DW12 accelerometer.
 - `drivers/ull-sht3x`: `embedded-hal` 1.0 I2C driver for Sensirion SHT3x-DIS humidity and temperature sensors.
 - `drivers/ull-sht4x`: `embedded-hal` 1.0 I2C driver for Sensirion SHT4x (SHT40) humidity and temperature sensors.
