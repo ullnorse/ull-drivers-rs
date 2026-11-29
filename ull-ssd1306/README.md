@@ -86,3 +86,22 @@ you want to reduce I2C traffic.
 - `DiagonalScroll<SIZE>` pairs the vertical scroll area with its per-step
   offset and only accepts offsets smaller than the scrolling row count, so
   driver errors are bus errors only.
+
+## Cancellation
+
+The bus methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. The display has no long-running work to wait out; the
+risk is state left half-written. Each driver call sends one I2C transaction per
+frame, so a drop falls between frames:
+
+| Method | Dropped part-way |
+|---|---|
+| `init`, `init_with_config` | display partly configured, stored config unchanged; call again |
+| `init_with_reset`, `init_with_config_and_reset` | between `set_low` and `set_high`, RES# stays low: drive it high or call again; later, as `init` |
+| `flush`, `flush_area` | part of the frame is in RAM; call again |
+| `start_scroll` | driver consumed, display keeps scrolling; new driver, send `0x2E`, rewrite RAM |
+| `stop_scroll` | driver consumed, scroll stopped; new driver, rewrite RAM |
+| `restore_display` | driver consumed, scroll stopped, RAM partly rewritten; new driver, flush |
+
+The `configure_*_scroll`, `set_*` and raw write methods are single frames or
+short command lists; call them again.

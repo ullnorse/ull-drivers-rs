@@ -52,6 +52,12 @@ where
 
     /// Initializes the controller using panel geometry defaults and the SSD1306
     /// datasheet/app-note default contrast (`0x7F`).
+    ///
+    /// # Cancellation
+    ///
+    /// A dropped call may have sent only some of the three init frames (power-up
+    /// setup, orientation, power-dependent setup). The display is left partly
+    /// configured and the driver's stored config is unchanged. Call `init` again.
     pub async fn init(&mut self) -> Result<(), DI::Error> {
         let config = Config {
             orientation: self.config.orientation,
@@ -62,6 +68,13 @@ where
 
     /// Pulses the hardware reset pin, waits the datasheet minimum delay, then
     /// initializes using panel geometry defaults and contrast `0x7F`.
+    ///
+    /// # Cancellation
+    ///
+    /// A drop between `set_low` and `set_high` leaves RES# asserted and the display
+    /// in reset; drive the pin high yourself or call `init_with_reset` again. A drop
+    /// after the pulse may have sent only some of the init frames; call `init_with_reset`
+    /// again.
     pub async fn init_with_reset<RST, DELAY>(
         &mut self,
         reset: &mut RST,
@@ -79,6 +92,13 @@ where
     }
 
     /// Initializes the controller with an explicit configuration.
+    ///
+    /// # Cancellation
+    ///
+    /// A dropped call may have sent only some of the three init frames (power-up
+    /// setup, orientation, power-dependent setup). The display is left partly
+    /// configured and the driver's stored config is unchanged. Call `init_with_config`
+    /// again.
     pub async fn init_with_config(&mut self, config: Config) -> Result<(), DI::Error> {
         self.send_commands(&init_prefix::<SIZE>(config)).await?;
         self.apply_orientation(config.orientation).await?;
@@ -89,6 +109,13 @@ where
 
     /// Pulses the hardware reset pin, waits the datasheet minimum delay, then
     /// initializes the controller with an explicit configuration.
+    ///
+    /// # Cancellation
+    ///
+    /// A drop between `set_low` and `set_high` leaves RES# asserted and the display
+    /// in reset; drive the pin high yourself or call `init_with_config_and_reset` again. A drop
+    /// after the pulse may have sent only some of the init frames; call `init_with_config_and_reset`
+    /// again.
     pub async fn init_with_config_and_reset<RST, DELAY>(
         &mut self,
         config: Config,
@@ -142,6 +169,12 @@ where
     }
 
     /// Activates the previously configured hardware scroll operation.
+    ///
+    /// # Cancellation
+    ///
+    /// The driver is consumed. A drop after the write leaves the display scrolling
+    /// with no driver to stop it. Build a new driver on the bus, send `stop_scroll`'s
+    /// command (`0x2E`) with `write_command`, then rewrite display RAM.
     pub async fn start_scroll(
         mut self,
     ) -> DriverStateChangeResult<DI, SIZE, MODE, ScrollInactive, ScrollActive, DI::Error> {
@@ -215,6 +248,10 @@ where
     SIZE: DisplaySize,
 {
     /// Uploads the full framebuffer to display RAM.
+    ///
+    /// # Cancellation
+    ///
+    /// A drop may leave part of the frame in display RAM. Call `flush` again.
     pub async fn flush(&mut self) -> Result<(), DI::Error> {
         self.flush_buffer_area(DrawArea::full::<SIZE>()).await
     }
@@ -223,6 +260,11 @@ where
     ///
     /// SSD1306 RAM is page-oriented, so the vertical range is rounded out to the
     /// affected 8-pixel pages.
+    ///
+    /// # Cancellation
+    ///
+    /// A drop may leave part of the area in display RAM. Call `flush_area` again with
+    /// the same area.
     pub async fn flush_area(
         &mut self,
         x: u32,
@@ -244,6 +286,11 @@ where
     SIZE: DisplaySize,
 {
     /// Rewrites the framebuffer after stopping hardware scroll, then returns to the inactive state.
+    ///
+    /// # Cancellation
+    ///
+    /// The driver is consumed. A drop leaves scrolling stopped and display RAM
+    /// partly rewritten. Build a new driver and flush the whole framebuffer.
     pub async fn restore_display(
         mut self,
     ) -> DriverStateChangeResult<
@@ -268,6 +315,12 @@ where
     SIZE: DisplaySize,
 {
     /// Deactivates hardware scrolling and enters a state that requires a RAM rewrite.
+    ///
+    /// # Cancellation
+    ///
+    /// The driver is consumed. A drop after the write leaves scrolling stopped, but
+    /// RAM must be rewritten before normal updates (see the README design notes).
+    /// Build a new driver, then flush the whole framebuffer.
     pub async fn stop_scroll(
         mut self,
     ) -> DriverStateChangeResult<DI, SIZE, MODE, ScrollActive, ScrollRestoreRequired, DI::Error>
