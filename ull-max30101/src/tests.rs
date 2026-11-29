@@ -1,206 +1,47 @@
-#![allow(dead_code)]
-
 extern crate std;
 
 use crate::*;
-use core::{
-    future::Future,
-    task::{Context, Poll, Waker},
-};
-use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
-use std::pin::pin;
+use embassy_futures::block_on;
+use embedded_hal_async::i2c::{ErrorKind, NoAcknowledgeSource};
+use embedded_hal_mock::eh1::delay::{CheckedDelay, Transaction as DelayTx};
+use embedded_hal_mock::eh1::i2c::{Mock as I2cMock, Transaction as I2cTx};
+use std::vec;
 use std::vec::Vec;
-
-// ---- bus mock (same approach as ull-sht3x) ----
-
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-struct MockI2cError(ErrorKind);
-
-impl MockI2cError {
-    const fn other() -> Self {
-        Self(ErrorKind::Other)
-    }
-
-    const fn no_ack() -> Self {
-        Self(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address))
-    }
-}
-
-impl embedded_hal_async::i2c::Error for MockI2cError {
-    fn kind(&self) -> ErrorKind {
-        self.0
-    }
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-enum Event {
-    Write { address: u8, bytes: Vec<u8> },
-    Read { address: u8, len: usize },
-}
-
-#[derive(Debug)]
-enum ReadResponse {
-    Data(Vec<u8>),
-    Error(MockI2cError),
-}
-
-#[derive(Debug, Default)]
-struct MockI2c {
-    events: Vec<Event>,
-    reads: Vec<ReadResponse>,
-    write_error: Option<MockI2cError>,
-}
-
-impl MockI2c {
-    fn new(reads: impl IntoIterator<Item = Vec<u8>>) -> Self {
-        Self {
-            events: Vec::new(),
-            reads: reads.into_iter().map(ReadResponse::Data).collect(),
-            write_error: None,
-        }
-    }
-
-    fn with_read_responses(reads: impl IntoIterator<Item = ReadResponse>) -> Self {
-        Self {
-            events: Vec::new(),
-            reads: reads.into_iter().collect(),
-            write_error: None,
-        }
-    }
-
-    fn failing_writes() -> Self {
-        Self {
-            write_error: Some(MockI2cError::other()),
-            ..Self::default()
-        }
-    }
-
-    fn nacking_writes() -> Self {
-        Self {
-            write_error: Some(MockI2cError(ErrorKind::NoAcknowledge(
-                NoAcknowledgeSource::Data,
-            ))),
-            ..Self::default()
-        }
-    }
-
-    /// Register writes in order (payloads of two or more bytes; the one-byte
-    /// register-pointer writes of register reads are left out).
-    fn writes(&self) -> Vec<Vec<u8>> {
-        self.events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Write { bytes, .. } if bytes.len() > 1 => Some(bytes.clone()),
-                Event::Write { .. } | Event::Read { .. } => None,
-            })
-            .collect()
-    }
-
-    fn run(&mut self, address: u8, op: MockOp<'_>) -> core::result::Result<(), MockI2cError> {
-        match op {
-            MockOp::Read(buffer) => {
-                self.events.push(Event::Read {
-                    address,
-                    len: buffer.len(),
-                });
-                match self.reads.remove(0) {
-                    ReadResponse::Data(read) => buffer.copy_from_slice(&read),
-                    ReadResponse::Error(error) => return Err(error),
-                }
-            }
-            MockOp::Write(bytes) => {
-                self.events.push(Event::Write {
-                    address,
-                    bytes: bytes.to_vec(),
-                });
-                if let Some(error) = self.write_error {
-                    return Err(error);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-enum MockOp<'a> {
-    Read(&'a mut [u8]),
-    Write(&'a [u8]),
-}
-
-impl ErrorType for MockI2c {
-    type Error = MockI2cError;
-}
-
-impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
-    async fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [embedded_hal_async::i2c::Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                embedded_hal_async::i2c::Operation::Read(buffer) => {
-                    self.run(address, MockOp::Read(buffer))?
-                }
-                embedded_hal_async::i2c::Operation::Write(bytes) => {
-                    self.run(address, MockOp::Write(bytes))?
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-struct MockDelay {
-    delayed_ms: Vec<u32>,
-}
-
-impl embedded_hal_async::delay::DelayNs for MockDelay {
-    async fn delay_ns(&mut self, _ns: u32) {}
-
-    async fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let mut future = pin!(future);
-
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(output) => return output,
-            Poll::Pending => core::hint::spin_loop(),
-        }
-    }
-}
-// ---- end mock ----
 
 const ADDRESS: u8 = 0x57;
 
-fn write_event(bytes: &[u8]) -> Event {
-    Event::Write {
-        address: ADDRESS,
-        bytes: Vec::from(bytes),
+/// Register read: write the register address, repeated start, read the bytes.
+fn rd(register: u8, data: &[u8]) -> I2cTx {
+    I2cTx::write_read(ADDRESS, vec![register], data.to_vec())
+}
+
+/// Write of a register address followed by its data bytes, in one transfer.
+fn wr(bytes: &[u8]) -> I2cTx {
+    I2cTx::write(ADDRESS, bytes.to_vec())
+}
+
+/// The writes `configure` makes, in order, for `config`.
+fn configure_txs(config: &Config) -> Vec<I2cTx> {
+    let leds = config.leds;
+    let mut txs = vec![
+        wr(&[0x08, config.fifo.register()]),
+        wr(&[0x0A, config.spo2.register()]),
+        wr(&[0x0C, leds.red, leds.ir, leds.green, leds.green]),
+    ];
+    if let Mode::MultiLed(slots) = config.mode {
+        let [slots12, slots34] = slots.registers();
+        txs.push(wr(&[0x11, slots12, slots34]));
     }
+    txs.push(wr(&[0x04, 0x00, 0x00, 0x00]));
+    txs.push(wr(&[0x09, config.mode.bits()]));
+    txs
 }
 
-fn read_event(len: usize) -> Event {
-    Event::Read {
-        address: ADDRESS,
-        len,
-    }
-}
-
-/// Registers read: one request write followed by a read of `len` bytes.
-fn read_events(register: u8, len: usize) -> [Event; 2] {
-    [write_event(&[register]), read_event(len)]
-}
-
-fn sensor(reads: impl IntoIterator<Item = Vec<u8>>) -> Max30101<MockI2c> {
-    Max30101::new(MockI2c::new(reads))
+/// Transactions of a `configure` followed by `rest`.
+fn after_configure(config: &Config, rest: &[I2cTx]) -> Vec<I2cTx> {
+    let mut txs = configure_txs(config);
+    txs.extend_from_slice(rest);
+    txs
 }
 
 /// Pointer registers WR, OVF, RD.
@@ -223,26 +64,6 @@ fn spo2_config(pulse_width: PulseWidth) -> Config {
     }
 }
 
-/// A driver that `configure` has set up with `config`.
-async fn configured(
-    config: &Config,
-    reads: impl IntoIterator<Item = Vec<u8>>,
-) -> Max30101<MockI2c> {
-    let mut driver = sensor(reads);
-    driver.configure(config).await.unwrap();
-    driver
-}
-
-/// Bus events after the MODE write that ends `configure`.
-fn events_after_configure(i2c: MockI2c) -> Vec<Event> {
-    let mode_write = i2c
-        .events
-        .iter()
-        .position(|event| matches!(event, Event::Write { bytes, .. } if bytes[0] == 0x09))
-        .unwrap();
-    i2c.events[mode_write + 1..].to_vec()
-}
-
 /// `count` SpO2 samples: red `n + 1`, IR `0x10000 + n + 1` (18-bit).
 fn spo2_data(count: u8) -> Vec<u8> {
     (0..count)
@@ -255,9 +76,11 @@ fn addresses() {
     assert_eq!(Address::default().as_u8(), 0x57);
     assert_eq!(Address::custom(0x57), Some(Address::DEFAULT));
     assert_eq!(Address::custom(0x58), None);
-    let driver = Max30101::with_address(MockI2c::default(), Address::DEFAULT);
+    let mut i2c = I2cMock::new(&[]);
+    let driver = Max30101::with_address(i2c.clone(), Address::DEFAULT);
     assert_eq!(driver.address(), 0x57);
-    assert_eq!(Max30101::from(MockI2c::default()).address(), 0x57);
+    assert_eq!(Max30101::from(i2c.clone()).address(), 0x57);
+    i2c.done();
 }
 
 #[test]
@@ -505,448 +328,445 @@ fn die_temperature_combines_integer_and_fraction() {
 
 #[test]
 fn init_resets_then_checks_part_id() {
-    block_on(async {
-        let mut driver = sensor([Vec::from([0x40]), Vec::from([0x00]), Vec::from([0x15])]);
-        let mut delay = MockDelay::default();
-        driver.init(&mut delay).await.unwrap();
-        assert_eq!(delay.delayed_ms, Vec::from([1, 1]));
-        assert_eq!(
-            driver.release().events,
-            [
-                Vec::from([write_event(&[0x09, 0x40])]),
-                Vec::from(read_events(0x09, 1)),
-                Vec::from(read_events(0x09, 1)),
-                Vec::from(read_events(0xFF, 1)),
-            ]
-            .concat()
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        wr(&[0x09, 0x40]),
+        rd(0x09, &[0x40]),
+        rd(0x09, &[0x00]),
+        rd(0xFF, &[0x15]),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(1), DelayTx::delay_ms(1)]);
+
+    block_on(driver.init(&mut delay)).unwrap();
+
+    driver.release().done();
+    delay.done();
 }
 
 #[test]
 fn reset_times_out_when_the_bit_never_clears() {
-    block_on(async {
-        let mut driver = sensor((0..10).map(|_| Vec::from([0x40])));
-        let mut delay = MockDelay::default();
-        assert_eq!(driver.reset(&mut delay).await, Err(Error::ResetTimeout));
-        assert_eq!(delay.delayed_ms.len(), 10);
-    })
+    let mut txs = vec![wr(&[0x09, 0x40])];
+    txs.extend((0..10).map(|_| rd(0x09, &[0x40])));
+    let mut driver = Max30101::new(I2cMock::new(&txs));
+    let delays: Vec<_> = (0..10).map(|_| DelayTx::delay_ms(1)).collect();
+    let mut delay = CheckedDelay::new(&delays);
+
+    assert_eq!(block_on(driver.reset(&mut delay)), Err(Error::ResetTimeout));
+
+    driver.release().done();
+    delay.done();
 }
 
 #[test]
 fn init_rejects_a_wrong_part_id() {
-    block_on(async {
-        let mut driver = sensor([Vec::from([0x00]), Vec::from([0x11])]);
-        assert_eq!(
-            driver.init(&mut MockDelay::default()).await,
-            Err(Error::UnexpectedPartId(0x11))
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        wr(&[0x09, 0x40]),
+        rd(0x09, &[0x00]),
+        rd(0xFF, &[0x11]),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(1)]);
+
+    assert_eq!(
+        block_on(driver.init(&mut delay)),
+        Err(Error::UnexpectedPartId(0x11))
+    );
+
+    driver.release().done();
+    delay.done();
 }
 
 #[test]
 fn part_id_and_revision_are_single_register_reads() {
-    block_on(async {
-        let mut driver = sensor([Vec::from([0x15]), Vec::from([0x15]), Vec::from([0x07])]);
-        assert_eq!(driver.part_id().await, Ok(0x15));
-        driver.check_part_id().await.unwrap();
-        assert_eq!(driver.revision_id().await, Ok(0x07));
-        assert_eq!(
-            driver.release().events,
-            [
-                read_events(0xFF, 1),
-                read_events(0xFF, 1),
-                read_events(0xFE, 1)
-            ]
-            .concat()
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        rd(0xFF, &[0x15]),
+        rd(0xFF, &[0x15]),
+        rd(0xFE, &[0x07]),
+    ]));
+
+    assert_eq!(block_on(driver.part_id()), Ok(0x15));
+    block_on(driver.check_part_id()).unwrap();
+    assert_eq!(block_on(driver.revision_id()), Ok(0x07));
+    driver.release().done();
 }
 
 #[test]
 fn configure_spo2_writes_in_order() {
-    block_on(async {
-        let mut driver = sensor([]);
-        driver.configure(&Config::default()).await.unwrap();
-        assert_eq!(
-            driver.release().writes(),
-            Vec::from([
-                Vec::from([0x08, 0x5F]),
-                Vec::from([0x0A, 0x27]),
-                Vec::from([0x0C, 0x1F, 0x1F, 0x00, 0x00]),
-                Vec::from([0x04, 0x00, 0x00, 0x00]),
-                Vec::from([0x09, 0x03]),
-            ])
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        wr(&[0x08, 0x5F]),
+        wr(&[0x0A, 0x27]),
+        wr(&[0x0C, 0x1F, 0x1F, 0x00, 0x00]),
+        wr(&[0x04, 0x00, 0x00, 0x00]),
+        wr(&[0x09, 0x03]),
+    ]));
+
+    block_on(driver.configure(&Config::default())).unwrap();
+
+    driver.release().done();
 }
 
 #[test]
 fn configure_multi_led_writes_the_slots_before_the_mode() {
-    block_on(async {
-        let mut driver = sensor([]);
-        let config = Config {
-            mode: Mode::MultiLed(slots(&[Led::Green, Led::Red])),
-            leds: LedAmplitudes {
-                red: 0x10,
-                ir: 0,
-                green: 0x40,
-            },
-            spo2: Spo2Config {
-                sample_rate: SampleRate::Hz200,
-                pulse_width: PulseWidth::Us215,
-                adc_range: AdcRange::Na8192,
-            },
-            ..Config::default()
-        };
-        driver.configure(&config).await.unwrap();
-        assert_eq!(
-            driver.release().writes(),
-            Vec::from([
-                Vec::from([0x08, 0x5F]),
-                Vec::from([0x0A, 0b0100_1010]),
-                // Green goes to LED3_PA and LED4_PA (Table 9).
-                Vec::from([0x0C, 0x10, 0x00, 0x40, 0x40]),
-                Vec::from([0x11, 0x13, 0x00]),
-                Vec::from([0x04, 0x00, 0x00, 0x00]),
-                Vec::from([0x09, 0x07]),
-            ])
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        wr(&[0x08, 0x5F]),
+        wr(&[0x0A, 0b0100_1010]),
+        // Green goes to LED3_PA and LED4_PA (Table 9).
+        wr(&[0x0C, 0x10, 0x00, 0x40, 0x40]),
+        wr(&[0x11, 0x13, 0x00]),
+        wr(&[0x04, 0x00, 0x00, 0x00]),
+        wr(&[0x09, 0x07]),
+    ]));
+    let config = Config {
+        mode: Mode::MultiLed(slots(&[Led::Green, Led::Red])),
+        leds: LedAmplitudes {
+            red: 0x10,
+            ir: 0,
+            green: 0x40,
+        },
+        spo2: Spo2Config {
+            sample_rate: SampleRate::Hz200,
+            pulse_width: PulseWidth::Us215,
+            adc_range: AdcRange::Na8192,
+        },
+        ..Config::default()
+    };
+
+    block_on(driver.configure(&config)).unwrap();
+
+    driver.release().done();
 }
 
 #[test]
 fn invalid_config_does_not_touch_the_bus() {
-    block_on(async {
-        let mut driver = sensor([]);
-        let config = Config {
-            spo2: Spo2Config {
-                sample_rate: SampleRate::Hz3200,
-                ..Spo2Config::default()
-            },
-            ..Config::default()
-        };
-        assert_eq!(driver.configure(&config).await, Err(Error::InvalidConfig));
-        assert!(driver.release().events.is_empty());
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[]));
+    let config = Config {
+        spo2: Spo2Config {
+            sample_rate: SampleRate::Hz3200,
+            ..Spo2Config::default()
+        },
+        ..Config::default()
+    };
+
+    assert_eq!(
+        block_on(driver.configure(&config)),
+        Err(Error::InvalidConfig)
+    );
+    driver.release().done();
 }
 
 #[test]
 fn shutdown_and_wake_use_read_modify_write() {
-    block_on(async {
-        let mut driver = sensor([Vec::from([0x03]), Vec::from([0x83])]);
-        driver.shutdown().await.unwrap();
-        driver.wake().await.unwrap();
-        assert_eq!(
-            driver.release().writes(),
-            Vec::from([Vec::from([0x09, 0x83]), Vec::from([0x09, 0x03])])
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        rd(0x09, &[0x03]),
+        wr(&[0x09, 0x83]),
+        rd(0x09, &[0x83]),
+        wr(&[0x09, 0x03]),
+    ]));
+
+    block_on(driver.shutdown()).unwrap();
+    block_on(driver.wake()).unwrap();
+
+    driver.release().done();
 }
 
 #[test]
 fn interrupt_enable_and_status_use_one_transfer_each() {
-    block_on(async {
-        let mut driver = sensor([Vec::from([0xE1, 0x02])]);
-        driver
-            .set_interrupt_enable(InterruptEnable {
-                a_full: true,
-                ..InterruptEnable::default()
-            })
-            .await
-            .unwrap();
-        let status = driver.interrupt_status().await.unwrap();
-        assert!(status.a_full && status.ppg_ready && status.alc_overflow);
-        assert!(status.power_ready && status.die_temp_ready);
-        assert_eq!(
-            driver.release().events,
-            [
-                Vec::from([write_event(&[0x02, 0x80, 0x00])]),
-                Vec::from(read_events(0x00, 2)),
-            ]
-            .concat()
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        wr(&[0x02, 0x80, 0x00]),
+        rd(0x00, &[0xE1, 0x02]),
+    ]));
+
+    block_on(driver.set_interrupt_enable(InterruptEnable {
+        a_full: true,
+        ..InterruptEnable::default()
+    }))
+    .unwrap();
+    let status = block_on(driver.interrupt_status()).unwrap();
+
+    assert!(status.a_full && status.ppg_ready && status.alc_overflow);
+    assert!(status.power_ready && status.die_temp_ready);
+    driver.release().done();
 }
 
 #[test]
 fn read_fifo_reads_the_waiting_samples() {
-    block_on(async {
-        let mut driver = configured(&Config::default(), [pointers(5, 0, 2), spo2_data(3)]).await;
-        let mut samples = [Sample::default(); 8];
-        let read = driver.read_fifo(&mut samples).await.unwrap();
-        assert_eq!(
-            read,
-            FifoRead {
-                samples: 3,
-                lost: 0
-            }
-        );
-        assert_eq!(
-            samples[..3],
-            [1, 2, 3].map(|n| Sample {
-                red: Some(n),
-                ir: Some(0x10000 + n),
-                green: None,
-            })
-        );
-        assert_eq!(samples[3], Sample::default());
-        assert_eq!(
-            events_after_configure(driver.release()),
-            [read_events(0x04, 3), read_events(0x07, 18)].concat()
-        );
-    })
+    let config = Config::default();
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(
+        &config,
+        &[rd(0x04, &pointers(5, 0, 2)), rd(0x07, &spo2_data(3))],
+    )));
+    block_on(driver.configure(&config)).unwrap();
+    let mut samples = [Sample::default(); 8];
+
+    let read = block_on(driver.read_fifo(&mut samples)).unwrap();
+
+    assert_eq!(
+        read,
+        FifoRead {
+            samples: 3,
+            lost: 0
+        }
+    );
+    assert_eq!(
+        samples[..3],
+        [1, 2, 3].map(|n| Sample {
+            red: Some(n),
+            ir: Some(0x10000 + n),
+            green: None,
+        })
+    );
+    assert_eq!(samples[3], Sample::default());
+    driver.release().done();
 }
 
 #[test]
 fn read_fifo_handles_pointer_wraparound_and_a_short_buffer() {
-    block_on(async {
-        // write 2, read 30: 4 samples waiting, but the buffer holds 2.
-        let mut driver = configured(
-            &spo2_config(PulseWidth::Us118),
-            [
-                pointers(2, 0, 30),
-                Vec::from([0x02, 0x34, 0x56, 0, 0, 1, 0, 0, 0, 0, 0, 2]),
-            ],
-        )
-        .await;
-        let mut samples = [Sample::default(); 2];
-        assert_eq!(driver.read_fifo(&mut samples).await.unwrap().samples, 2);
-        assert_eq!(samples[0].red, Some(0x8D15));
-        assert_eq!(samples[0].ir, Some(0));
-        assert_eq!(samples[1].red, Some(0));
-        assert_eq!(samples[1].ir, Some(0));
-        assert_eq!(
-            events_after_configure(driver.release()),
-            [read_events(0x04, 3), read_events(0x07, 12)].concat()
-        );
-    })
+    // write 2, read 30: 4 samples waiting, but the buffer holds 2.
+    let config = spo2_config(PulseWidth::Us118);
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(
+        &config,
+        &[
+            rd(0x04, &pointers(2, 0, 30)),
+            rd(0x07, &[0x02, 0x34, 0x56, 0, 0, 1, 0, 0, 0, 0, 0, 2]),
+        ],
+    )));
+    block_on(driver.configure(&config)).unwrap();
+    let mut samples = [Sample::default(); 2];
+
+    assert_eq!(block_on(driver.read_fifo(&mut samples)).unwrap().samples, 2);
+
+    assert_eq!(samples[0].red, Some(0x8D15));
+    assert_eq!(samples[0].ir, Some(0));
+    assert_eq!(samples[1].red, Some(0));
+    assert_eq!(samples[1].ir, Some(0));
+    driver.release().done();
 }
 
 #[test]
 fn read_fifo_skips_the_data_read_when_there_is_nothing_to_do() {
-    block_on(async {
-        let config = Config::default();
-        let mut driver = configured(&config, [pointers(4, 0, 4)]).await;
-        let read = driver.read_fifo(&mut [Sample::default(); 4]).await.unwrap();
-        assert_eq!(read, FifoRead::default());
-        assert_eq!(
-            events_after_configure(driver.release()),
-            Vec::from(read_events(0x04, 3))
-        );
+    let config = Config::default();
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(
+        &config,
+        &[rd(0x04, &pointers(4, 0, 4))],
+    )));
+    block_on(driver.configure(&config)).unwrap();
+    let read = block_on(driver.read_fifo(&mut [Sample::default(); 4])).unwrap();
+    assert_eq!(read, FifoRead::default());
+    driver.release().done();
 
-        let mut driver = configured(&config, [pointers(4, 0, 0)]).await;
-        assert_eq!(driver.read_fifo(&mut []).await.unwrap().samples, 0);
-        assert_eq!(
-            events_after_configure(driver.release()),
-            Vec::from(read_events(0x04, 3))
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(
+        &config,
+        &[rd(0x04, &pointers(4, 0, 0))],
+    )));
+    block_on(driver.configure(&config)).unwrap();
+    assert_eq!(block_on(driver.read_fifo(&mut [])).unwrap().samples, 0);
+    driver.release().done();
 }
 
 #[test]
 fn read_fifo_reads_nothing_from_an_exactly_full_fifo_with_nothing_lost() {
-    block_on(async {
-        // 32 unread samples and OVF 0: the pointers are equal, as when empty.
-        let mut driver = configured(&Config::default(), [pointers(9, 0, 9)]).await;
-        let read = driver
-            .read_fifo(&mut [Sample::default(); 32])
-            .await
-            .unwrap();
-        assert_eq!(read, FifoRead::default());
-        assert_eq!(
-            events_after_configure(driver.release()),
-            Vec::from(read_events(0x04, 3))
-        );
-    })
+    // 32 unread samples and OVF 0: the pointers are equal, as when empty.
+    let config = Config::default();
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(
+        &config,
+        &[rd(0x04, &pointers(9, 0, 9))],
+    )));
+    block_on(driver.configure(&config)).unwrap();
+
+    let read = block_on(driver.read_fifo(&mut [Sample::default(); 32])).unwrap();
+
+    assert_eq!(read, FifoRead::default());
+    driver.release().done();
 }
 
 #[test]
 fn read_fifo_needs_a_configuration() {
-    block_on(async {
-        let mut driver = sensor([]);
-        assert_eq!(
-            driver.read_fifo(&mut [Sample::default(); 4]).await,
-            Err(Error::NotConfigured)
-        );
-        assert!(driver.release().events.is_empty());
+    let mut driver = Max30101::new(I2cMock::new(&[]));
+    assert_eq!(
+        block_on(driver.read_fifo(&mut [Sample::default(); 4])),
+        Err(Error::NotConfigured)
+    );
+    driver.release().done();
 
-        // A reset clears the stored layout.
-        let mut driver = configured(&Config::default(), [Vec::from([0x00])]).await;
-        driver.reset(&mut MockDelay::default()).await.unwrap();
-        assert_eq!(
-            driver.read_fifo(&mut [Sample::default(); 4]).await,
-            Err(Error::NotConfigured)
-        );
+    // A reset clears the stored layout.
+    let config = Config::default();
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(
+        &config,
+        &[wr(&[0x09, 0x40]), rd(0x09, &[0x00])],
+    )));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(1)]);
+    block_on(driver.configure(&config)).unwrap();
+    block_on(driver.reset(&mut delay)).unwrap();
+    assert_eq!(
+        block_on(driver.read_fifo(&mut [Sample::default(); 4])),
+        Err(Error::NotConfigured)
+    );
+    driver.release().done();
+    delay.done();
 
-        // So does a configure that fails part-way.
-        let mut driver = Max30101::new(MockI2c::failing_writes());
-        assert!(driver.configure(&Config::default()).await.is_err());
-        assert_eq!(
-            driver.read_fifo(&mut [Sample::default(); 4]).await,
-            Err(Error::NotConfigured)
-        );
-    })
+    // So does a configure that fails part-way.
+    let mut driver = Max30101::new(I2cMock::new(&[
+        wr(&[0x08, 0x5F]).with_error(ErrorKind::Other)
+    ]));
+    assert!(block_on(driver.configure(&Config::default())).is_err());
+    assert_eq!(
+        block_on(driver.read_fifo(&mut [Sample::default(); 4])),
+        Err(Error::NotConfigured)
+    );
+    driver.release().done();
 }
 
 #[test]
 fn read_fifo_reads_a_full_fifo_in_whole_sample_chunks() {
-    block_on(async {
-        let config = Config {
-            mode: Mode::MultiLed(slots(&[Led::Green, Led::Red, Led::Ir])),
-            ..spo2_config(PulseWidth::Us69)
-        };
-        // Full FIFO: equal pointers with lost samples -> 32 samples x 9 bytes, in
-        // transfers of 5 samples (45 bytes).
-        let mut reads = Vec::from([pointers(9, 4, 9)]);
-        let mut first = Vec::from([0u8; 45]);
-        first[..9].copy_from_slice(&[0x03, 0xFF, 0xFF, 0, 0, 8, 0, 0, 16]);
-        reads.push(first);
-        reads.extend((0..5).map(|_| Vec::from([0u8; 45])));
-        reads.push(Vec::from([0u8; 18]));
-        let mut driver = configured(&config, reads).await;
-        let mut samples = [Sample::default(); 32];
-        let read = driver.read_fifo(&mut samples).await.unwrap();
-        assert_eq!(
-            read,
-            FifoRead {
-                samples: 32,
-                lost: 4
-            }
-        );
-        assert_eq!(
-            samples[0],
-            Sample {
-                red: Some(1),
-                ir: Some(2),
-                green: Some(0x7FFF),
-            }
-        );
-        let mut expected = Vec::from(read_events(0x04, 3));
-        for _ in 0..6 {
-            expected.extend(read_events(0x07, 45));
+    let config = Config {
+        mode: Mode::MultiLed(slots(&[Led::Green, Led::Red, Led::Ir])),
+        ..spo2_config(PulseWidth::Us69)
+    };
+    // Full FIFO: equal pointers with lost samples -> 32 samples x 9 bytes, in
+    // transfers of 5 samples (45 bytes).
+    let mut first = [0u8; 45];
+    first[..9].copy_from_slice(&[0x03, 0xFF, 0xFF, 0, 0, 8, 0, 0, 16]);
+    let mut rest = vec![rd(0x04, &pointers(9, 4, 9)), rd(0x07, &first)];
+    rest.extend((0..5).map(|_| rd(0x07, &[0u8; 45])));
+    rest.push(rd(0x07, &[0u8; 18]));
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(&config, &rest)));
+    block_on(driver.configure(&config)).unwrap();
+    let mut samples = [Sample::default(); 32];
+
+    let read = block_on(driver.read_fifo(&mut samples)).unwrap();
+
+    assert_eq!(
+        read,
+        FifoRead {
+            samples: 32,
+            lost: 4
         }
-        expected.extend(read_events(0x07, 18));
-        assert_eq!(events_after_configure(driver.release()), expected);
-    })
+    );
+    assert_eq!(
+        samples[0],
+        Sample {
+            red: Some(1),
+            ir: Some(2),
+            green: Some(0x7FFF),
+        }
+    );
+    driver.release().done();
 }
 
 #[test]
 fn read_fifo_reports_lost_samples() {
-    block_on(async {
-        // Rollover off and the FIFO full: 32 waiting, 31 lost (the counter
-        // saturates at 0x1F, p. 14).
-        let mut driver = configured(
-            &Config::default(),
-            [pointers(0, 0x1F, 0), spo2_data(8), spo2_data(2)],
-        )
-        .await;
-        let mut samples = [Sample::default(); 10];
-        let read = driver.read_fifo(&mut samples).await.unwrap();
-        assert_eq!(
-            read,
-            FifoRead {
-                samples: 10,
-                lost: 31
-            }
-        );
-    })
+    // Rollover off and the FIFO full: 32 waiting, 31 lost (the counter
+    // saturates at 0x1F, p. 14).
+    let config = Config::default();
+    let mut driver = Max30101::new(I2cMock::new(&after_configure(
+        &config,
+        &[
+            rd(0x04, &pointers(0, 0x1F, 0)),
+            rd(0x07, &spo2_data(8)),
+            rd(0x07, &spo2_data(2)),
+        ],
+    )));
+    block_on(driver.configure(&config)).unwrap();
+    let mut samples = [Sample::default(); 10];
+
+    let read = block_on(driver.read_fifo(&mut samples)).unwrap();
+
+    assert_eq!(
+        read,
+        FifoRead {
+            samples: 10,
+            lost: 31
+        }
+    );
+    driver.release().done();
 }
 
 #[test]
 fn clear_fifo_zeroes_all_three_pointers() {
-    block_on(async {
-        let mut driver = sensor([]);
-        driver.clear_fifo().await.unwrap();
-        assert_eq!(
-            driver.release().writes(),
-            Vec::from([Vec::from([0x04, 0x00, 0x00, 0x00])])
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[wr(&[0x04, 0x00, 0x00, 0x00])]));
+
+    block_on(driver.clear_fifo()).unwrap();
+
+    driver.release().done();
 }
 
 #[test]
 fn die_temperature_waits_for_die_temp_rdy() {
-    block_on(async {
-        let mut driver = sensor([
-            Vec::from([0x80]),       // interrupt enable 2 before: unrelated bit kept
-            Vec::from([0x00]),       // status 2: not ready
-            Vec::from([0x02]),       // status 2: DIE_TEMP_RDY
-            Vec::from([0x19, 0x0A]), // TINT, TFRAC
-        ]);
-        let mut delay = MockDelay::default();
-        let temperature = driver.read_die_temperature(&mut delay).await.unwrap();
-        assert_eq!(temperature.integer(), 25);
-        assert_eq!(temperature.fraction(), 10);
-        assert_eq!(delay.delayed_ms, Vec::from([5, 5]));
-        // Only status 2 is read, so flags in status 1 (A_FULL, PPG_RDY) survive.
-        assert_eq!(
-            driver.release().events,
-            [
-                Vec::from(read_events(0x03, 1)),
-                Vec::from([write_event(&[0x03, 0x82])]),
-                Vec::from([write_event(&[0x21, 0x01])]),
-                Vec::from(read_events(0x01, 1)),
-                Vec::from(read_events(0x01, 1)),
-                Vec::from(read_events(0x1F, 2)),
-                Vec::from([write_event(&[0x03, 0x80])]),
-            ]
-            .concat()
-        );
-    })
+    // Only status 2 is read, so flags in status 1 (A_FULL, PPG_RDY) survive.
+    let mut driver = Max30101::new(I2cMock::new(&[
+        rd(0x03, &[0x80]), // interrupt enable 2 before: unrelated bit kept
+        wr(&[0x03, 0x82]),
+        wr(&[0x21, 0x01]),
+        rd(0x01, &[0x00]),       // status 2: not ready
+        rd(0x01, &[0x02]),       // status 2: DIE_TEMP_RDY
+        rd(0x1F, &[0x19, 0x0A]), // TINT, TFRAC
+        wr(&[0x03, 0x80]),
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(5), DelayTx::delay_ms(5)]);
+
+    let temperature = block_on(driver.read_die_temperature(&mut delay)).unwrap();
+
+    assert_eq!(temperature.integer(), 25);
+    assert_eq!(temperature.fraction(), 10);
+    driver.release().done();
+    delay.done();
 }
 
 #[test]
 fn die_temperature_times_out_and_restores_the_enable() {
-    block_on(async {
-        let mut driver =
-            sensor(core::iter::once(Vec::from([0x02])).chain((0..20).map(|_| Vec::from([0x00]))));
-        let mut delay = MockDelay::default();
-        assert_eq!(
-            driver.read_die_temperature(&mut delay).await,
-            Err(Error::TemperatureTimeout)
-        );
-        assert_eq!(delay.delayed_ms.len(), 20);
-        assert_eq!(
-            driver.release().writes().last(),
-            Some(&Vec::from([0x03, 0x02]))
-        );
-    })
+    let mut txs = vec![rd(0x03, &[0x02]), wr(&[0x03, 0x02]), wr(&[0x21, 0x01])];
+    txs.extend((0..20).map(|_| rd(0x01, &[0x00])));
+    // The enable register is written back to its previous value.
+    txs.push(wr(&[0x03, 0x02]));
+    let mut driver = Max30101::new(I2cMock::new(&txs));
+    let delays: Vec<_> = (0..20).map(|_| DelayTx::delay_ms(5)).collect();
+    let mut delay = CheckedDelay::new(&delays);
+
+    assert_eq!(
+        block_on(driver.read_die_temperature(&mut delay)),
+        Err(Error::TemperatureTimeout)
+    );
+
+    driver.release().done();
+    delay.done();
 }
 
 #[test]
 fn bus_errors_are_reported() {
-    block_on(async {
-        let mut driver = Max30101::new(MockI2c::failing_writes());
-        assert_eq!(
-            driver.write_register(0x09, 0).await,
-            Err(Error::Bus(MockI2cError::other()))
-        );
-        assert!(matches!(
-            driver.configure(&Config::default()).await,
-            Err(Error::Bus(_))
-        ));
-        let mut driver = Max30101::new(MockI2c::with_read_responses([ReadResponse::Error(
-            MockI2cError::no_ack(),
-        )]));
-        assert_eq!(
-            driver.part_id().await,
-            Err(Error::Bus(MockI2cError::no_ack()))
-        );
-    })
+    let mut driver = Max30101::new(I2cMock::new(&[
+        wr(&[0x09, 0]).with_error(ErrorKind::Other),
+        wr(&[0x08, 0x5F]).with_error(ErrorKind::Other),
+    ]));
+    assert_eq!(
+        block_on(driver.write_register(0x09, 0)),
+        Err(Error::Bus(ErrorKind::Other))
+    );
+    assert!(matches!(
+        block_on(driver.configure(&Config::default())),
+        Err(Error::Bus(_))
+    ));
+    driver.release().done();
+
+    let nack = ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address);
+    let mut driver = Max30101::new(I2cMock::new(&[I2cTx::write_read(
+        ADDRESS,
+        vec![0xFF],
+        vec![0],
+    )
+    .with_error(nack)]));
+    assert_eq!(block_on(driver.part_id()), Err(Error::Bus(nack)));
+    driver.release().done();
 }
 
 #[test]
 fn errors_display() {
     use std::string::ToString;
-    let error: Error<MockI2cError> = Error::UnexpectedPartId(0x11);
+    let error: Error<ErrorKind> = Error::UnexpectedPartId(0x11);
     assert_eq!(error.to_string(), "unexpected part id 0x11, expected 0x15");
     assert_eq!(
-        Error::<MockI2cError>::NotConfigured.to_string(),
+        Error::<ErrorKind>::NotConfigured.to_string(),
         "device not configured"
     );
     assert_eq!(
-        Error::<MockI2cError>::ResetTimeout.to_string(),
+        Error::<ErrorKind>::ResetTimeout.to_string(),
         "reset did not complete"
     );
 }
