@@ -1,127 +1,17 @@
 extern crate std;
 
 use core::convert::Infallible;
-use core::{
-    future::Future,
-    task::{Context, Poll, Waker},
-};
-use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
-use std::pin::pin;
+use embassy_futures::block_on;
+use embedded_hal_async::i2c::{ErrorKind, NoAcknowledgeSource};
+use embedded_hal_mock::eh1::delay::{CheckedDelay, Transaction as DelayTx};
+use embedded_hal_mock::eh1::i2c::{Mock as I2cMock, Transaction as I2cTx};
+use std::vec;
 use std::vec::Vec;
 
 use crate::types::parse_raw_measurement;
 use crate::*;
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-struct MockI2cError(ErrorKind);
-
-impl MockI2cError {
-    const fn other() -> Self {
-        Self(ErrorKind::Other)
-    }
-
-    const fn no_ack_read_header() -> Self {
-        Self(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address))
-    }
-
-    const fn no_ack_data() -> Self {
-        Self(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Data))
-    }
-}
-
-impl embedded_hal_async::i2c::Error for MockI2cError {
-    fn kind(&self) -> ErrorKind {
-        self.0
-    }
-}
-
-#[derive(Debug)]
-enum ReadResponse {
-    Data(Vec<u8>),
-    Error(MockI2cError),
-}
-
-#[derive(Debug)]
-struct Write {
-    address: u8,
-    bytes: Vec<u8>,
-}
-
-#[derive(Debug)]
-struct MockI2c {
-    writes: Vec<Write>,
-    reads: Vec<ReadResponse>,
-}
-
-impl MockI2c {
-    fn new(reads: impl IntoIterator<Item = Vec<u8>>) -> Self {
-        Self {
-            writes: Vec::new(),
-            reads: reads.into_iter().map(ReadResponse::Data).collect(),
-        }
-    }
-
-    fn with_read_responses(reads: impl IntoIterator<Item = ReadResponse>) -> Self {
-        Self {
-            writes: Vec::new(),
-            reads: reads.into_iter().collect(),
-        }
-    }
-}
-
-impl ErrorType for MockI2c {
-    type Error = MockI2cError;
-}
-
-impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
-    async fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [embedded_hal_async::i2c::Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                embedded_hal_async::i2c::Operation::Read(buffer) => match self.reads.remove(0) {
-                    ReadResponse::Data(read) => buffer.copy_from_slice(&read),
-                    ReadResponse::Error(error) => return Err(error),
-                },
-                embedded_hal_async::i2c::Operation::Write(bytes) => {
-                    self.writes.push(Write {
-                        address,
-                        bytes: bytes.to_vec(),
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-struct MockDelay {
-    delayed_ms: Vec<u32>,
-}
-
-impl embedded_hal_async::delay::DelayNs for MockDelay {
-    async fn delay_ns(&mut self, _ns: u32) {}
-
-    async fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let mut future = pin!(future);
-
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(output) => return output,
-            Poll::Pending => core::hint::spin_loop(),
-        }
-    }
-}
+const ADDRESS: u8 = 0x44;
 
 fn measurement_bytes(temperature: u16, humidity: u16) -> Vec<u8> {
     let [t_msb, t_lsb] = temperature.to_be_bytes();
@@ -222,25 +112,23 @@ fn rejects_bad_humidity_crc() {
 
 #[test]
 fn rejects_bad_status_crc() {
-    block_on(async {
-        let status = 0x1234u16;
-        let [msb, lsb] = status.to_be_bytes();
-        let i2c = MockI2c::with_read_responses([ReadResponse::Data(Vec::from([
-            msb,
-            lsb,
-            crc8([msb, lsb]) ^ 0x01,
-        ]))]);
-        let mut sensor = Sht3x::new(i2c);
+    let status = 0x1234u16;
+    let [msb, lsb] = status.to_be_bytes();
+    let mut i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0xF3, 0x2D]),
+        I2cTx::read(ADDRESS, vec![msb, lsb, crc8([msb, lsb]) ^ 0x01]),
+    ]);
+    let mut sensor = Sht3x::new(i2c.clone());
 
-        assert_eq!(
-            sensor.status().await,
-            Err(Error::Crc {
-                word: DataWord::Status,
-                expected: crc8([msb, lsb]),
-                actual: crc8([msb, lsb]) ^ 0x01,
-            })
-        );
-    })
+    assert_eq!(
+        block_on(sensor.status()),
+        Err(Error::Crc {
+            word: DataWord::Status,
+            expected: crc8([msb, lsb]),
+            actual: crc8([msb, lsb]) ^ 0x01,
+        })
+    );
+    i2c.done();
 }
 
 #[test]
@@ -259,43 +147,36 @@ fn formats_crc_errors_for_logs() {
 
 #[test]
 fn measures_single_shot_high_repeatability_without_clock_stretching() {
-    block_on(async {
-        let i2c = MockI2c::new([measurement_bytes(0x6666, 0x8000)]);
-        let mut sensor = Sht3x::new(i2c);
-        let mut delay = MockDelay::default();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x24, 0x00]),
+        I2cTx::read(ADDRESS, measurement_bytes(0x6666, 0x8000)),
+    ]);
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(15)]);
+    let mut sensor = Sht3x::new(i2c);
 
-        let raw = sensor
-            .measure_raw(&mut delay, Repeatability::High)
-            .await
-            .unwrap();
-        let i2c = sensor.release();
+    let raw = block_on(sensor.measure_raw(&mut delay, Repeatability::High)).unwrap();
 
-        assert_eq!(raw.temperature, 0x6666);
-        assert_eq!(raw.humidity, 0x8000);
-        assert_eq!(delay.delayed_ms, Vec::from([15]));
-        assert_eq!(i2c.writes.len(), 1);
-        assert_eq!(i2c.writes[0].address, 0x44);
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x24, 0x00]));
-    })
+    assert_eq!(raw.temperature, 0x6666);
+    assert_eq!(raw.humidity, 0x8000);
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn measures_temperature_only_with_short_read() {
-    block_on(async {
-        let i2c = MockI2c::new([temperature_bytes(0x6666)]);
-        let mut sensor = Sht3x::new(i2c);
-        let mut delay = MockDelay::default();
+    // The three-byte read is part of the expected traffic.
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x24, 0x00]),
+        I2cTx::read(ADDRESS, temperature_bytes(0x6666)),
+    ]);
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(15)]);
+    let mut sensor = Sht3x::new(i2c);
 
-        let raw = sensor
-            .measure_temperature_raw(&mut delay, Repeatability::High)
-            .await
-            .unwrap();
-        let i2c = sensor.release();
+    let raw = block_on(sensor.measure_temperature_raw(&mut delay, Repeatability::High)).unwrap();
 
-        assert_eq!(raw, 0x6666);
-        assert_eq!(delay.delayed_ms, Vec::from([15]));
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x24, 0x00]));
-    })
+    assert_eq!(raw, 0x6666);
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
@@ -336,237 +217,233 @@ fn periodic_commands_match_datasheet_table() {
 
 #[test]
 fn uses_alternate_address_and_periodic_commands() {
-    block_on(async {
-        let i2c = MockI2c::new([measurement_bytes(0x1111, 0x2222)]);
-        let sensor = Sht3x::with_address(i2c, Address::ALTERNATE);
+    let i2c = I2cMock::new(&[
+        I2cTx::write(0x45, vec![0x23, 0x22]),
+        I2cTx::write(0x45, vec![0xE0, 0x00]),
+        I2cTx::read(0x45, measurement_bytes(0x1111, 0x2222)),
+    ]);
+    let sensor = Sht3x::with_address(i2c, Address::ALTERNATE);
 
-        let mut sensor = sensor
-            .start_periodic(Repeatability::Medium, PeriodicRate::Mps4)
-            .await
-            .unwrap();
-        let raw = sensor.fetch_raw().await.unwrap();
-        let i2c = sensor.release();
+    let mut sensor =
+        block_on(sensor.start_periodic(Repeatability::Medium, PeriodicRate::Mps4)).unwrap();
+    let raw = block_on(sensor.fetch_raw()).unwrap();
 
-        assert_eq!(raw.temperature, 0x1111);
-        assert_eq!(raw.humidity, 0x2222);
-        assert_eq!(i2c.writes[0].address, 0x45);
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x23, 0x22]));
-        assert_eq!(i2c.writes[1].bytes, Vec::from([0xE0, 0x00]));
-    })
+    assert_eq!(raw.temperature, 0x1111);
+    assert_eq!(raw.humidity, 0x2222);
+    sensor.release().done();
 }
 
 #[test]
 fn fetch_maps_not_ready_nack() {
-    block_on(async {
-        let i2c =
-            MockI2c::with_read_responses([ReadResponse::Error(MockI2cError::no_ack_read_header())]);
-        let sensor = Sht3x::new(i2c);
-        let mut sensor = sensor
-            .start_periodic(Repeatability::Low, PeriodicRate::Mps1)
-            .await
-            .unwrap();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x21, 0x2D]),
+        I2cTx::write(ADDRESS, vec![0xE0, 0x00]),
+        I2cTx::read(ADDRESS, vec![0; 6])
+            .with_error(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address)),
+    ]);
+    let sensor = Sht3x::new(i2c);
+    let mut sensor =
+        block_on(sensor.start_periodic(Repeatability::Low, PeriodicRate::Mps1)).unwrap();
 
-        assert_eq!(sensor.fetch_raw().await, Err(Error::NotReady));
-
-        let i2c = sensor.release();
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x21, 0x2D]));
-        assert_eq!(i2c.writes[1].bytes, Vec::from([0xE0, 0x00]));
-    })
+    assert_eq!(block_on(sensor.fetch_raw()), Err(Error::NotReady));
+    sensor.release().done();
 }
 
 #[test]
 fn fetch_propagates_data_nack_as_i2c_error() {
-    block_on(async {
-        let i2c = MockI2c::with_read_responses([ReadResponse::Error(MockI2cError::no_ack_data())]);
-        let sensor = Sht3x::new(i2c);
-        let mut sensor = sensor
-            .start_periodic(Repeatability::Low, PeriodicRate::Mps1)
-            .await
-            .unwrap();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x21, 0x2D]),
+        I2cTx::write(ADDRESS, vec![0xE0, 0x00]),
+        I2cTx::read(ADDRESS, vec![0; 6])
+            .with_error(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Data)),
+    ]);
+    let sensor = Sht3x::new(i2c);
+    let mut sensor =
+        block_on(sensor.start_periodic(Repeatability::Low, PeriodicRate::Mps1)).unwrap();
 
-        assert_eq!(
-            sensor.fetch_raw().await,
-            Err(Error::Bus(MockI2cError::no_ack_data()))
-        );
-    })
+    assert_eq!(
+        block_on(sensor.fetch_raw()),
+        Err(Error::Bus(ErrorKind::NoAcknowledge(
+            NoAcknowledgeSource::Data
+        )))
+    );
+    sensor.release().done();
 }
 
 #[test]
 fn fetch_propagates_other_i2c_error() {
-    block_on(async {
-        let i2c = MockI2c::with_read_responses([ReadResponse::Error(MockI2cError::other())]);
-        let sensor = Sht3x::new(i2c);
-        let mut sensor = sensor
-            .start_periodic(Repeatability::Low, PeriodicRate::Mps1)
-            .await
-            .unwrap();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x21, 0x2D]),
+        I2cTx::write(ADDRESS, vec![0xE0, 0x00]),
+        I2cTx::read(ADDRESS, vec![0; 6]).with_error(ErrorKind::Other),
+    ]);
+    let sensor = Sht3x::new(i2c);
+    let mut sensor =
+        block_on(sensor.start_periodic(Repeatability::Low, PeriodicRate::Mps1)).unwrap();
 
-        assert_eq!(
-            sensor.fetch_raw().await,
-            Err(Error::Bus(MockI2cError::other()))
-        );
-    })
+    assert_eq!(
+        block_on(sensor.fetch_raw()),
+        Err(Error::Bus(ErrorKind::Other))
+    );
+    sensor.release().done();
 }
 
 #[test]
 fn configuration_wait_variants_enforce_command_gap() {
-    block_on(async {
-        let i2c = MockI2c::new([]);
-        let mut sensor = Sht3x::new(i2c);
-        let mut delay = MockDelay::default();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x30, 0x41]),
+        I2cTx::write(ADDRESS, vec![0x30, 0x6D]),
+        I2cTx::write(ADDRESS, vec![0x2B, 0x32]),
+        I2cTx::write(ADDRESS, vec![0x30, 0x93]),
+        I2cTx::write(ADDRESS, vec![0x21, 0x2D]),
+    ]);
+    let mut delay = CheckedDelay::new(&[
+        DelayTx::delay_ms(1),
+        DelayTx::delay_ms(1),
+        DelayTx::delay_ms(1),
+        DelayTx::delay_ms(1),
+        DelayTx::delay_ms(1),
+    ]);
+    let mut sensor = Sht3x::new(i2c);
 
-        sensor.clear_status_and_wait(&mut delay).await.unwrap();
-        sensor.set_heater_and_wait(&mut delay, true).await.unwrap();
-        let sensor = sensor.start_art_and_wait(&mut delay).await.unwrap();
-        let sensor = sensor.stop_periodic(&mut delay).await.unwrap();
-        let sensor = sensor
-            .start_periodic_and_wait(&mut delay, Repeatability::Low, PeriodicRate::Mps1)
-            .await
-            .unwrap();
-        let i2c = sensor.release();
+    block_on(sensor.clear_status_and_wait(&mut delay)).unwrap();
+    block_on(sensor.set_heater_and_wait(&mut delay, true)).unwrap();
+    let sensor = block_on(sensor.start_art_and_wait(&mut delay)).unwrap();
+    let sensor = block_on(sensor.stop_periodic(&mut delay)).unwrap();
+    let sensor = block_on(sensor.start_periodic_and_wait(
+        &mut delay,
+        Repeatability::Low,
+        PeriodicRate::Mps1,
+    ))
+    .unwrap();
 
-        assert_eq!(delay.delayed_ms, Vec::from([1, 1, 1, 1, 1]));
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x30, 0x41]));
-        assert_eq!(i2c.writes[1].bytes, Vec::from([0x30, 0x6D]));
-        assert_eq!(i2c.writes[2].bytes, Vec::from([0x2B, 0x32]));
-        assert_eq!(i2c.writes[3].bytes, Vec::from([0x30, 0x93]));
-        assert_eq!(i2c.writes[4].bytes, Vec::from([0x21, 0x2D]));
-    })
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn reads_status_and_exposes_bits() {
-    block_on(async {
-        let status = 0b1010_0000_0001_0011u16;
-        let [msb, lsb] = status.to_be_bytes();
-        let i2c = MockI2c::new([Vec::from([msb, lsb, crc8([msb, lsb])])]);
-        let mut sensor = Sht3x::new(i2c);
+    let status = 0b1010_0000_0001_0011u16;
+    let [msb, lsb] = status.to_be_bytes();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0xF3, 0x2D]),
+        I2cTx::read(ADDRESS, vec![msb, lsb, crc8([msb, lsb])]),
+    ]);
+    let mut sensor = Sht3x::new(i2c);
 
-        let status = sensor.status().await.unwrap();
+    let status = block_on(sensor.status()).unwrap();
 
-        assert!(status.alert_pending());
-        assert!(status.heater_enabled());
-        assert!(status.reset_detected());
-        assert!(status.command_failed());
-        assert!(status.write_checksum_failed());
-        assert!(!status.humidity_alert());
-    })
+    assert!(status.alert_pending());
+    assert!(status.heater_enabled());
+    assert!(status.reset_detected());
+    assert!(status.command_failed());
+    assert!(status.write_checksum_failed());
+    assert!(!status.humidity_alert());
+    sensor.release().done();
 }
 
 #[test]
 fn sends_general_call_reset_to_address_zero() {
-    block_on(async {
-        let i2c = MockI2c::new([]);
-        let mut sensor = Sht3x::new(i2c);
-        let mut delay = MockDelay::default();
+    let i2c = I2cMock::new(&[I2cTx::write(0x00, vec![0x06])]);
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(2)]);
+    let mut sensor = Sht3x::new(i2c);
 
-        sensor.general_call_reset(&mut delay).await.unwrap();
-        let i2c = sensor.release();
+    block_on(sensor.general_call_reset(&mut delay)).unwrap();
 
-        assert_eq!(i2c.writes[0].address, 0x00);
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x06]));
-        assert_eq!(delay.delayed_ms, Vec::from([2]));
-    })
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn measure_uses_single_shot_delay_and_reads_measurement() {
-    block_on(async {
-        let i2c = MockI2c::new([measurement_bytes(0x6666, 0x8000)]);
-        let mut sensor = Sht3x::new(i2c);
-        let mut delay = MockDelay::default();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x24, 0x00]),
+        I2cTx::read(ADDRESS, measurement_bytes(0x6666, 0x8000)),
+    ]);
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(15)]);
+    let mut sensor = Sht3x::new(i2c);
 
-        let raw = sensor
-            .measure_raw(&mut delay, Repeatability::High)
-            .await
-            .unwrap();
-        let i2c = sensor.release();
+    let raw = block_on(sensor.measure_raw(&mut delay, Repeatability::High)).unwrap();
 
-        assert_eq!(raw.temperature, 0x6666);
-        assert_eq!(raw.humidity, 0x8000);
-        assert_eq!(delay.delayed_ms, Vec::from([15]));
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x24, 0x00]));
-    })
+    assert_eq!(raw.temperature, 0x6666);
+    assert_eq!(raw.humidity, 0x8000);
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn periodic_commands_match_expected_sequence() {
-    block_on(async {
-        let i2c = MockI2c::new([measurement_bytes(0x1111, 0x2222)]);
-        let sensor = Sht3x::with_address(i2c, Address::ALTERNATE);
-        let mut delay = MockDelay::default();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(0x45, vec![0x23, 0x22]),
+        I2cTx::write(0x45, vec![0xE0, 0x00]),
+        I2cTx::read(0x45, measurement_bytes(0x1111, 0x2222)),
+    ]);
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(1)]);
+    let sensor = Sht3x::with_address(i2c, Address::ALTERNATE);
 
-        let mut sensor = sensor
-            .start_periodic_and_wait(&mut delay, Repeatability::Medium, PeriodicRate::Mps4)
-            .await
-            .unwrap();
-        let raw = sensor.fetch_raw().await.unwrap();
-        let i2c = sensor.release();
+    let mut sensor = block_on(sensor.start_periodic_and_wait(
+        &mut delay,
+        Repeatability::Medium,
+        PeriodicRate::Mps4,
+    ))
+    .unwrap();
+    let raw = block_on(sensor.fetch_raw()).unwrap();
 
-        assert_eq!(raw.temperature, 0x1111);
-        assert_eq!(raw.humidity, 0x2222);
-        assert_eq!(delay.delayed_ms, Vec::from([1]));
-        assert_eq!(i2c.writes[0].address, 0x45);
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x23, 0x22]));
-        assert_eq!(i2c.writes[1].bytes, Vec::from([0xE0, 0x00]));
-    })
+    assert_eq!(raw.temperature, 0x1111);
+    assert_eq!(raw.humidity, 0x2222);
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn general_call_reset_waits_and_uses_address_zero() {
-    block_on(async {
-        let i2c = MockI2c::new([]);
-        let mut sensor = Sht3x::new(i2c);
-        let mut delay = MockDelay::default();
+    let i2c = I2cMock::new(&[I2cTx::write(0x00, vec![0x06])]);
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(2)]);
+    let mut sensor = Sht3x::new(i2c);
 
-        sensor.general_call_reset(&mut delay).await.unwrap();
-        let i2c = sensor.release();
+    block_on(sensor.general_call_reset(&mut delay)).unwrap();
 
-        assert_eq!(i2c.writes[0].address, 0x00);
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x06]));
-        assert_eq!(delay.delayed_ms, Vec::from([2]));
-    })
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
 fn status_reads_and_validates_crc() {
-    block_on(async {
-        let status = 0b1010_0000_0001_0011u16;
-        let [msb, lsb] = status.to_be_bytes();
-        let i2c = MockI2c::new([Vec::from([msb, lsb, crc8([msb, lsb])])]);
-        let mut sensor = Sht3x::new(i2c);
+    let status = 0b1010_0000_0001_0011u16;
+    let [msb, lsb] = status.to_be_bytes();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0xF3, 0x2D]),
+        I2cTx::read(ADDRESS, vec![msb, lsb, crc8([msb, lsb])]),
+    ]);
+    let mut sensor = Sht3x::new(i2c);
 
-        let status = sensor.status().await.unwrap();
+    let status = block_on(sensor.status()).unwrap();
 
-        assert!(status.alert_pending());
-        assert!(status.heater_enabled());
-        assert!(status.reset_detected());
-        assert!(status.command_failed());
-        assert!(status.write_checksum_failed());
-        assert!(!status.humidity_alert());
-    })
+    assert!(status.alert_pending());
+    assert!(status.heater_enabled());
+    assert!(status.reset_detected());
+    assert!(status.command_failed());
+    assert!(status.write_checksum_failed());
+    assert!(!status.humidity_alert());
+    sensor.release().done();
 }
 
 #[test]
 fn reset_and_break_commands_wait_long_enough() {
-    block_on(async {
-        let i2c = MockI2c::new([]);
-        let sensor = Sht3x::new(i2c);
-        let mut delay = MockDelay::default();
+    let i2c = I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0x21, 0x2D]),
+        I2cTx::write(ADDRESS, vec![0x30, 0x93]),
+        I2cTx::write(ADDRESS, vec![0x30, 0xA2]),
+    ]);
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(1), DelayTx::delay_ms(2)]);
+    let sensor = Sht3x::new(i2c);
 
-        let sensor = sensor
-            .start_periodic(Repeatability::Low, PeriodicRate::Mps1)
-            .await
-            .unwrap();
-        let mut sensor = sensor.stop_periodic(&mut delay).await.unwrap();
-        sensor.soft_reset(&mut delay).await.unwrap();
+    let sensor = block_on(sensor.start_periodic(Repeatability::Low, PeriodicRate::Mps1)).unwrap();
+    let mut sensor = block_on(sensor.stop_periodic(&mut delay)).unwrap();
+    block_on(sensor.soft_reset(&mut delay)).unwrap();
 
-        let i2c = sensor.release();
-        assert_eq!(i2c.writes[0].bytes, Vec::from([0x21, 0x2D]));
-        assert_eq!(i2c.writes[1].bytes, Vec::from([0x30, 0x93]));
-        assert_eq!(i2c.writes[2].bytes, Vec::from([0x30, 0xA2]));
-        assert_eq!(delay.delayed_ms, Vec::from([1, 2]));
-    })
+    sensor.release().done();
+    delay.done();
 }
 
 #[test]
@@ -587,13 +464,15 @@ fn address_default_is_sensor_default() {
 
 #[test]
 fn driver_can_be_created_from_i2c_directly() {
-    let sensor = Sht3x::from(MockI2c::new([]));
+    let mut i2c = I2cMock::new(&[]);
+    let sensor = Sht3x::from(i2c.clone());
     assert_eq!(sensor.address(), 0x44);
+    i2c.done();
 }
 
 fn assert_send<T: Send>() {}
 
 #[test]
 fn driver_is_send_when_i2c_is_send() {
-    assert_send::<Sht3x<MockI2c>>();
+    assert_send::<Sht3x<I2cMock>>();
 }
