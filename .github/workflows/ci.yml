@@ -42,6 +42,11 @@ jobs:
       - name: Run doctests
         run: cargo test --locked --workspace --doc --all-features
 
+      - name: Build docs without warnings
+        run: cargo doc --locked --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
       - name: Verify packages
         run: cargo package --workspace --locked
 
