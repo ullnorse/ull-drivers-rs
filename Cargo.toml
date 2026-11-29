@@ -1,7 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["drivers/ull-sht3x", "drivers/ull-bmp580", "drivers/ull-max17048", "drivers/ull-sht4x",
-    "drivers/ull-lis2dw12", "drivers/ull-max30101", "drivers/ull-ssd1306", "drivers/ull-ssd1681"]
+members = [
+    "ull-bmp580",
+    "ull-lis2dw12",
+    "ull-max17048",
+    "ull-max30101",
+    "ull-sht3x",
+    "ull-sht4x",
+    "ull-ssd1306",
+    "ull-ssd1681",
+]
 
 [workspace.package]
 edition = "2024"

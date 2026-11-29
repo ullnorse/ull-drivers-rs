@@ -1,65 +1,92 @@
 # ull-drivers-rs
 
-Personal collection of `no_std` embedded drivers under the `ull-*` naming
-scheme.
+`no_std` Rust drivers for sensors and displays, one crate per chip, built on
+the `embedded-hal` 1.0 traits only. They run on any MCU with an
+`embedded-hal` implementation (ESP32, STM32, RP2040, nRF, …) and never depend
+on a concrete HAL.
 
-The point is simple: keep drivers I understand, can use on hardware, and can
-change without fighting layers I do not need. The main path should be practical
-and clear, with lower-level escape hatches when experimenting with device
-behavior makes sense.
+The aim is drivers I fully understand and can change easily: a clear main path
+for normal use, plus raw register access for experimenting with the device.
 
-## Goals
+## Crates
 
-- first-party drivers I fully understand and maintain
-- `no_std` by default
-- `embedded-hal` 1.0 compatibility
-- one crate per device family
-- practical examples and tests
-- no shared crate until multiple drivers actually need one
+| Crate | Device | Bus |
+|---|---|---|
+| [`ull-bmp580`](ull-bmp580) | Bosch BMP580 pressure and temperature sensor | I2C |
+| [`ull-lis2dw12`](ull-lis2dw12) | ST LIS2DW12 accelerometer | I2C |
+| [`ull-max17048`](ull-max17048) | Maxim MAX17048 single-cell fuel gauge | I2C |
+| [`ull-max30101`](ull-max30101) | Maxim MAX30101 pulse oximeter and heart-rate sensor | I2C |
+| [`ull-sht3x`](ull-sht3x) | Sensirion SHT3x-DIS humidity and temperature | I2C |
+| [`ull-sht4x`](ull-sht4x) | Sensirion SHT4x (SHT40) humidity and temperature | I2C |
+| [`ull-ssd1306`](ull-ssd1306) | SSD1306 OLED, optional `embedded-graphics-core` | I2C |
+| [`ull-ssd1681`](ull-ssd1681) | SSD1681 e-paper (Good Display GDEY0154D67, 200×200) | SPI |
+
+Each crate has a blocking API, an `*_async` mirror behind the `async` feature,
+and optional `defmt` derives. Each crate's README covers its API and hardware
+notes.
+
+## Where this fits
+
+```text
+ull-esp-rs (or another platform repo)   platform → board → app
+        │                    │
+        ▼                    ▼
+ull-drivers-rs          ull-dsp-rs
+chip drivers,           signal processing,
+embedded-hal only       no driver or HAL dependency
+```
+
+- **Drivers** talk to one chip through `embedded-hal` traits and return raw or
+  unit-converted readings. No MCU, board or RTOS code.
+- **[ull-dsp-rs](https://github.com/ullnorse/ull-dsp-rs)** turns readings into
+  results (for example heart rate from `ull-max30101` samples). It does not
+  depend on these crates; it takes plain sample data.
+- **Platform repos** such as
+  [ull-esp-rs](https://github.com/ullnorse/ull-esp-rs) own the HAL, the board
+  pins and the app, which connects a driver to the bus and feeds its output to
+  the processing crates. A different MCU needs only a new platform repo.
 
 ## Layout
 
 ```text
 ull-drivers-rs/
-├── drivers/
-│   ├── ull-bmp580/
-│   ├── ull-lis2dw12/
-│   ├── ull-max17048/
-│   ├── ull-max30101/
-│   ├── ull-sht3x/
-│   ├── ull-sht4x/
-│   ├── ull-ssd1306/
-│   └── ull-ssd1681/
-├── docs/
-│   └── driver-style.md
-├── Cargo.toml
-└── LICENSE
+├── ull-<chip>/              one crate per device family
+│   ├── src/
+│   │   ├── lib.rs           docs and re-exports
+│   │   ├── types.rs         config, values, Address, Error
+│   │   ├── tests.rs         unit tests against a mock bus
+│   │   └── driver/          mod.rs (shared), blocking.rs, async.rs
+│   ├── tests/public_api.rs
+│   ├── examples/
+│   └── README.md
+├── docs/driver-style.md     house style for every driver
+└── Cargo.toml               workspace
 ```
 
-## Crates
+New drivers follow [`docs/driver-style.md`](docs/driver-style.md). Code stays
+inside each crate until several drivers need exactly the same thing.
 
-- `drivers/ull-bmp580`: `embedded-hal` 1.0 I2C driver for the Bosch BMP580 pressure and temperature sensor.
-- `drivers/ull-max17048`: `embedded-hal` 1.0 I2C driver for the Maxim MAX17048 single-cell fuel gauge.
-- `drivers/ull-max30101`: `embedded-hal` 1.0 I2C driver for the Maxim MAX30101 pulse oximeter and heart-rate sensor.
-- `drivers/ull-lis2dw12`: `embedded-hal` 1.0 I2C driver for the ST LIS2DW12 accelerometer.
-- `drivers/ull-sht3x`: `embedded-hal` 1.0 I2C driver for Sensirion SHT3x-DIS humidity and temperature sensors.
-- `drivers/ull-sht4x`: `embedded-hal` 1.0 I2C driver for Sensirion SHT4x (SHT40) humidity and temperature sensors.
-- `drivers/ull-ssd1306`: `embedded-hal` 1.0 SSD1306 display driver with optional `embedded-graphics-core` support.
-- `drivers/ull-ssd1681`: `embedded-hal` 1.0 SPI driver for the SSD1681 e-paper controller on the Good Display GDEY0154D67 (200x200 black/white) panel.
+## Using a driver
 
-## Notes
+The crates are not on crates.io. Use a git or path dependency:
 
-- This workspace currently keeps shared code inside each driver until multiple crates expose a real common layer.
-- Driver style is documented in [`docs/driver-style.md`](docs/driver-style.md); use it as the source of truth for new `ull-*` drivers.
-- Workspace-wide settings currently centralize `edition`, `license`, and repository metadata.
-- Workspace-wide Rust linting forbids `unsafe` code.
+```toml
+[dependencies]
+ull-max30101 = { git = "https://github.com/ullnorse/ull-drivers-rs", features = ["async"] }
+```
 
-## Local Checks
+## Checks
 
-The repo pins Rust `1.85.0`. Useful checks while changing code:
+Rust is pinned to 1.85.0 (edition 2024) and `unsafe` code is forbidden
+workspace-wide. CI runs the following, plus a `riscv32imac-unknown-none-elf`
+build and feature-powerset checks:
 
 ```bash
 cargo fmt --check --all
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 ```
+
+## License
+
+MIT

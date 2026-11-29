@@ -9,10 +9,10 @@ abstraction layer getting in the way.
 
 ## Crate Shape
 
-Each device family gets one crate under `drivers/ull-device/`.
+Each device family gets one crate at the repository root, `ull-device/`.
 
 ```text
-drivers/ull-device/
+ull-device/
 ├── Cargo.toml
 ├── README.md
 ├── examples/
