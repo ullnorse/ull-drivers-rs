@@ -40,7 +40,7 @@ where
     /// the white fill of both RAMs (panel datasheet p.31 steps 2 to 4).
     ///
     /// The RAM fill overwrites the "previous image" RAM. After a deep sleep
-    /// that kept RAM, use [`wake_async`](Self::wake_async) instead.
+    /// that kept RAM, use [`wake`](Self::wake) instead.
     ///
     /// # Cancellation
     ///
@@ -62,7 +62,7 @@ where
 
     /// Resets the controller and sends the init sequence without touching RAM.
     ///
-    /// Use after [`deep_sleep_async`](Self::deep_sleep_async) with
+    /// Use after [`deep_sleep`](Self::deep_sleep) with
     /// [`DeepSleepMode::Mode1`] to keep the previous image. Whether a hardware
     /// reset itself leaves RAM intact is not stated in either datasheet.
     ///
@@ -137,8 +137,8 @@ where
     ///
     /// The new image must be in `0x24` and the image on the panel must be in
     /// `0x26`. After the refresh, write the new image to `0x26` as well
-    /// ([`write_previous_frame_async`](Self::write_previous_frame_async)), or use
-    /// [`display_partial_async`](Self::display_partial_async).
+    /// ([`write_previous_frame`](Self::write_previous_frame)), or use
+    /// [`display_partial`](Self::display_partial).
     ///
     /// # Cancellation
     ///
@@ -193,7 +193,7 @@ where
     }
 
     /// Enters deep sleep (command `0x10`). BUSY stays high, so the driver does
-    /// not wait. Leave with [`wake_async`](Self::wake_async) or [`init_async`](Self::init_async),
+    /// not wait. Leave with [`wake`](Self::wake) or [`init`](Self::init),
     /// which start with a hardware reset.
     ///
     /// Mode 1 retains RAM but RAM cannot be accessed; mode 2 does not retain
