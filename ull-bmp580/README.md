@@ -1,7 +1,7 @@
 # ull-bmp580
 
 `no_std` Rust driver for the Bosch BMP580 pressure and temperature sensor using
-`embedded-hal` 1.0 I2C traits.
+`embedded-hal-async` 1.0 I2C traits.
 
 The default address is `0x46` (SDO to GND); use `Address::ALTERNATE` for `0x47`
 (SDO to VDDIO). SDO must not float. Written against datasheet BST-BMP580-DS004-02.
@@ -16,36 +16,35 @@ The default address is `0x46` (SDO to GND); use `Address::ALTERNATE` for `0x47`
   millipascals)
 - Data-ready interrupt with explicit INT pin configuration
 - Raw register read/write
-- `no_std`, optional `async` and `defmt`
+- `no_std`, async, optional `defmt`
 
 ## Usage
 
 ```rust,no_run
-use embedded_hal::delay::DelayNs;
+use embedded_hal_async::delay::DelayNs;
 use ull_bmp580::{Bmp580, Config, FixedPointMeasurement};
 
-fn read<I2C, D>(
+async fn read<I2C, D>(
     i2c: I2C,
     delay: &mut D,
 ) -> Result<FixedPointMeasurement, ull_bmp580::Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: embedded_hal_async::i2c::I2c,
     D: DelayNs,
 {
     let mut sensor = Bmp580::new(i2c);
-    sensor.init(delay)?;
-    sensor.configure(delay, &Config::default())?;
-    Ok(sensor.measure_forced(delay)?.to_fixed_point())
+    sensor.init(delay).await?;
+    sensor.configure(delay, &Config::default()).await?;
+    Ok(sensor.measure_forced(delay).await?.to_fixed_point())
 }
 ```
 
 ## Optional Features
 
 ```toml
-ull-bmp580 = { version = "0.1.0", features = ["async", "defmt"] }
+ull-bmp580 = { version = "0.1.0", features = ["defmt"] }
 ```
 
-- `async`: `*_async` methods using `embedded-hal-async` 1.0.
 - `defmt`: derives `defmt::Format` for public data and error types.
 
 ## INT Pin

@@ -1,7 +1,4 @@
-mod blocking;
-
-#[cfg(feature = "async")]
-mod r#async;
+mod io;
 
 use crate::types::Address;
 
@@ -31,7 +28,7 @@ const SOFT_RESET_DELAY_MS: u32 = 2;
 /// Time to standby `tstandby` is 2.5 ms max (p. 11), rounded up.
 const STANDBY_DELAY_MS: u32 = 3;
 
-/// Bosch BMP580 embedded-hal 1.0 I2C driver.
+/// Bosch BMP580 embedded-hal-async 1.0 I2C driver.
 ///
 /// Typical flow: [`Self::init`], [`Self::configure`], then either
 /// [`Self::measure_forced`] for low-rate sampling or
