@@ -1,7 +1,4 @@
-mod blocking;
-
-#[cfg(feature = "async")]
-mod r#async;
+mod io;
 
 use core::marker::PhantomData;
 
@@ -32,7 +29,7 @@ pub struct PeriodicMode;
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
 pub struct ArtMode;
 
-/// Sensirion SHT3x-DIS embedded-hal 1.0 I2C driver.
+/// Sensirion SHT3x-DIS embedded-hal-async 1.0 I2C driver.
 ///
 /// Most applications should start with [`Self::measure`] for one-shot readings
 /// or [`Self::start_periodic_and_wait`] followed by `fetch` on the returned

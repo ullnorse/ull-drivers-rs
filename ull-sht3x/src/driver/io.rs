@@ -1,8 +1,3 @@
-use embedded_hal::{
-    delay::DelayNs,
-    i2c::{I2c, SevenBitAddress},
-};
-
 use crate::types::{
     Measurement, PeriodicRate, RawMeasurement, Repeatability, Result, Status, map_fetch_error,
     parse_raw_measurement, parse_raw_temperature, temperature_celsius_from_raw,
@@ -17,31 +12,33 @@ use super::{
 
 impl<I2C> Sht3x<I2C, SingleShotMode>
 where
-    I2C: I2c<SevenBitAddress>,
+    I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
     /// Triggers one measurement without clock stretching and waits for it.
-    pub fn measure<D>(
+    pub async fn measure<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
     ) -> Result<Measurement, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
         self.measure_raw(delay, repeatability)
+            .await
             .map(RawMeasurement::to_measurement)
     }
 
     /// Triggers one measurement without clock stretching and waits for it.
-    pub fn measure_raw<D>(
+    pub async fn measure_raw<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
     ) -> Result<RawMeasurement, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
         self.measure_raw_after_delay(delay, repeatability, repeatability.delay_ms())
+            .await
     }
 
     /// Triggers one measurement and reads only the temperature word.
@@ -49,98 +46,105 @@ where
     /// The read transfer requests only the first three bytes
     /// `(temperature MSB, temperature LSB, CRC)`, aborting before humidity to
     /// reduce I2C bus traffic.
-    pub fn measure_temperature<D>(
+    pub async fn measure_temperature<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
     ) -> Result<f32, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
         self.measure_temperature_raw(delay, repeatability)
+            .await
             .map(temperature_celsius_from_raw)
     }
 
     /// Triggers one measurement and reads only temperature in millidegrees Celsius.
     ///
     /// This is an integer-only alternative to [`Self::measure_temperature`].
-    pub fn measure_temperature_millicelsius<D>(
+    pub async fn measure_temperature_millicelsius<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
     ) -> Result<i32, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
         self.measure_temperature_raw(delay, repeatability)
+            .await
             .map(temperature_millicelsius_from_raw)
     }
 
     /// Triggers one measurement and reads only the raw temperature word.
-    pub fn measure_temperature_raw<D>(
+    pub async fn measure_temperature_raw<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
     ) -> Result<u16, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
         self.measure_temperature_raw_after_delay(delay, repeatability, repeatability.delay_ms())
+            .await
     }
 
     /// Triggers one measurement with clock stretching enabled.
     ///
     /// The I2C implementation must support clock stretching. ESP HAL I2C does.
-    pub fn measure_with_clock_stretching(
+    pub async fn measure_with_clock_stretching(
         &mut self,
         repeatability: Repeatability,
     ) -> Result<Measurement, I2C::Error> {
         self.measure_raw_with_clock_stretching(repeatability)
+            .await
             .map(RawMeasurement::to_measurement)
     }
 
     /// Triggers one raw measurement with clock stretching enabled.
-    pub fn measure_raw_with_clock_stretching(
+    pub async fn measure_raw_with_clock_stretching(
         &mut self,
         repeatability: Repeatability,
     ) -> Result<RawMeasurement, I2C::Error> {
-        self.write_command(repeatability.single_shot_command(true))?;
-        self.read_raw_measurement()
+        self.write_command(repeatability.single_shot_command(true))
+            .await?;
+        self.read_raw_measurement().await
     }
 
     /// Triggers one clock-stretched measurement and reads only the temperature word.
-    pub fn measure_temperature_raw_with_clock_stretching(
+    pub async fn measure_temperature_raw_with_clock_stretching(
         &mut self,
         repeatability: Repeatability,
     ) -> Result<u16, I2C::Error> {
-        self.write_command(repeatability.single_shot_command(true))?;
-        self.read_raw_temperature()
+        self.write_command(repeatability.single_shot_command(true))
+            .await?;
+        self.read_raw_temperature().await
     }
 
     /// Starts periodic acquisition.
     ///
     /// The SHT3x-DIS needs a 1 ms gap before it can receive the next command.
     /// Use [`Self::start_periodic_and_wait`] if the driver should enforce it.
-    pub fn start_periodic(
+    pub async fn start_periodic(
         mut self,
         repeatability: Repeatability,
         rate: PeriodicRate,
     ) -> Result<Sht3x<I2C, PeriodicMode>, I2C::Error> {
-        self.write_command(rate.command(repeatability))?;
+        self.write_command(rate.command(repeatability)).await?;
         Ok(self.into_mode())
     }
 
     /// Starts periodic acquisition, waits for the required command gap, and returns the periodic-mode driver.
-    pub fn start_periodic_and_wait<D>(
+    pub async fn start_periodic_and_wait<D>(
         mut self,
         delay: &mut D,
         repeatability: Repeatability,
         rate: PeriodicRate,
     ) -> Result<Sht3x<I2C, PeriodicMode>, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command_and_wait(rate.command(repeatability), delay)?;
+        self.write_command_and_wait(rate.command(repeatability), delay)
+            .await?;
         Ok(self.into_mode())
     }
 
@@ -148,29 +152,32 @@ where
     ///
     /// The SHT3x-DIS needs a 1 ms gap before it can receive the next command.
     /// Use [`Self::start_art_and_wait`] if the driver should enforce it.
-    pub fn start_art(mut self) -> Result<Sht3x<I2C, ArtMode>, I2C::Error> {
-        self.write_command(CMD_ART)?;
+    pub async fn start_art(mut self) -> Result<Sht3x<I2C, ArtMode>, I2C::Error> {
+        self.write_command(CMD_ART).await?;
         Ok(self.into_mode())
     }
 
     /// Starts ART mode, waits for the required command gap, and returns the ART-mode driver.
-    pub fn start_art_and_wait<D>(mut self, delay: &mut D) -> Result<Sht3x<I2C, ArtMode>, I2C::Error>
+    pub async fn start_art_and_wait<D>(
+        mut self,
+        delay: &mut D,
+    ) -> Result<Sht3x<I2C, ArtMode>, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command_and_wait(CMD_ART, delay)?;
+        self.write_command_and_wait(CMD_ART, delay).await?;
         Ok(self.into_mode())
     }
 
     /// Performs a device-specific soft reset.
     ///
     /// The SHT3x-DIS soft reset time has a 1.5 ms maximum, so this waits 2 ms.
-    pub fn soft_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
+    pub async fn soft_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command(CMD_SOFT_RESET)?;
-        delay.delay_ms(2);
+        self.write_command(CMD_SOFT_RESET).await?;
+        delay.delay_ms(2).await;
         Ok(())
     }
 
@@ -180,14 +187,15 @@ where
     /// responds to the general-call reset sequence. The reset is functionally
     /// identical to the dedicated reset pin, so this waits 2 ms to cover the
     /// worst-case power-up time.
-    pub fn general_call_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
+    pub async fn general_call_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
         self.i2c
             .write(GENERAL_CALL_ADDRESS, &[0x06])
+            .await
             .map_err(crate::Error::Bus)?;
-        delay.delay_ms(2);
+        delay.delay_ms(2).await;
         Ok(())
     }
 
@@ -195,24 +203,30 @@ where
     ///
     /// The SHT3x-DIS needs a 1 ms gap before it can receive the next command.
     /// Use [`Self::set_heater_and_wait`] if the driver should enforce it.
-    pub fn set_heater(&mut self, enabled: bool) -> Result<(), I2C::Error> {
-        self.write_command(heater_command(enabled))
+    pub async fn set_heater(&mut self, enabled: bool) -> Result<(), I2C::Error> {
+        self.write_command(heater_command(enabled)).await
     }
 
     /// Enables or disables the internal heater and waits for the required command gap.
-    pub fn set_heater_and_wait<D>(&mut self, delay: &mut D, enabled: bool) -> Result<(), I2C::Error>
+    pub async fn set_heater_and_wait<D>(
+        &mut self,
+        delay: &mut D,
+        enabled: bool,
+    ) -> Result<(), I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
         self.write_command_and_wait(heater_command(enabled), delay)
+            .await
     }
 
     /// Reads the status register.
-    pub fn status(&mut self) -> Result<Status, I2C::Error> {
+    pub async fn status(&mut self) -> Result<Status, I2C::Error> {
         let mut data = [0; 3];
-        self.write_command(CMD_READ_STATUS)?;
+        self.write_command(CMD_READ_STATUS).await?;
         self.i2c
             .read(self.address, &mut data)
+            .await
             .map_err(crate::Error::Bus)?;
 
         parse_status(data)
@@ -222,30 +236,30 @@ where
     ///
     /// The SHT3x-DIS needs a 1 ms gap before it can receive the next command.
     /// Use [`Self::clear_status_and_wait`] if the driver should enforce it.
-    pub fn clear_status(&mut self) -> Result<(), I2C::Error> {
-        self.write_command(CMD_CLEAR_STATUS)
+    pub async fn clear_status(&mut self) -> Result<(), I2C::Error> {
+        self.write_command(CMD_CLEAR_STATUS).await
     }
 
     /// Clears status register flags and waits for the required command gap.
-    pub fn clear_status_and_wait<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
+    pub async fn clear_status_and_wait<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command_and_wait(CMD_CLEAR_STATUS, delay)
+        self.write_command_and_wait(CMD_CLEAR_STATUS, delay).await
     }
 }
 
 impl<I2C> Sht3x<I2C, PeriodicMode>
 where
-    I2C: I2c<SevenBitAddress>,
+    I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
     /// Fetches one data pair from periodic or ART acquisition.
     ///
     /// If no sample is ready yet, the sensor responds to the read header with
     /// NACK and this returns [`crate::Error::NotReady`]. Other I2C failures are
     /// still returned as [`crate::Error::Bus`].
-    pub fn fetch(&mut self) -> Result<Measurement, I2C::Error> {
-        self.fetch_raw().map(RawMeasurement::to_measurement)
+    pub async fn fetch(&mut self) -> Result<Measurement, I2C::Error> {
+        self.fetch_raw().await.map(RawMeasurement::to_measurement)
     }
 
     /// Fetches one raw data pair from periodic or ART acquisition.
@@ -253,32 +267,35 @@ where
     /// If no sample is ready yet, the sensor responds to the read header with
     /// NACK and this returns [`crate::Error::NotReady`]. Other I2C failures are
     /// still returned as [`crate::Error::Bus`].
-    pub fn fetch_raw(&mut self) -> Result<RawMeasurement, I2C::Error> {
-        self.fetch_raw_inner()
+    pub async fn fetch_raw(&mut self) -> Result<RawMeasurement, I2C::Error> {
+        self.fetch_raw_inner().await
     }
 
     /// Stops periodic or ART acquisition and returns the single-shot driver.
     ///
     /// The break command returns the sensor to single-shot mode in 1 ms.
-    pub fn stop_periodic<D>(self, delay: &mut D) -> Result<Sht3x<I2C, SingleShotMode>, I2C::Error>
+    pub async fn stop_periodic<D>(
+        self,
+        delay: &mut D,
+    ) -> Result<Sht3x<I2C, SingleShotMode>, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.stop_periodic_inner(delay)
+        self.stop_periodic_inner(delay).await
     }
 }
 
 impl<I2C> Sht3x<I2C, ArtMode>
 where
-    I2C: I2c<SevenBitAddress>,
+    I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
     /// Fetches one data pair from periodic or ART acquisition.
     ///
     /// If no sample is ready yet, the sensor responds to the read header with
     /// NACK and this returns [`crate::Error::NotReady`]. Other I2C failures are
     /// still returned as [`crate::Error::Bus`].
-    pub fn fetch(&mut self) -> Result<Measurement, I2C::Error> {
-        self.fetch_raw().map(RawMeasurement::to_measurement)
+    pub async fn fetch(&mut self) -> Result<Measurement, I2C::Error> {
+        self.fetch_raw().await.map(RawMeasurement::to_measurement)
     }
 
     /// Fetches one raw data pair from periodic or ART acquisition.
@@ -286,97 +303,109 @@ where
     /// If no sample is ready yet, the sensor responds to the read header with
     /// NACK and this returns [`crate::Error::NotReady`]. Other I2C failures are
     /// still returned as [`crate::Error::Bus`].
-    pub fn fetch_raw(&mut self) -> Result<RawMeasurement, I2C::Error> {
-        self.fetch_raw_inner()
+    pub async fn fetch_raw(&mut self) -> Result<RawMeasurement, I2C::Error> {
+        self.fetch_raw_inner().await
     }
 
     /// Stops periodic or ART acquisition and returns the single-shot driver.
     ///
     /// The break command returns the sensor to single-shot mode in 1 ms.
-    pub fn stop_periodic<D>(self, delay: &mut D) -> Result<Sht3x<I2C, SingleShotMode>, I2C::Error>
+    pub async fn stop_periodic<D>(
+        self,
+        delay: &mut D,
+    ) -> Result<Sht3x<I2C, SingleShotMode>, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.stop_periodic_inner(delay)
+        self.stop_periodic_inner(delay).await
     }
 }
 
 impl<I2C, MODE> Sht3x<I2C, MODE>
 where
-    I2C: I2c<SevenBitAddress>,
+    I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
-    fn fetch_raw_inner(&mut self) -> Result<RawMeasurement, I2C::Error> {
-        self.write_command(CMD_FETCH_DATA)?;
-        self.read_raw_measurement().map_err(map_fetch_error)
+    async fn fetch_raw_inner(&mut self) -> Result<RawMeasurement, I2C::Error> {
+        self.write_command(CMD_FETCH_DATA).await?;
+        self.read_raw_measurement().await.map_err(map_fetch_error)
     }
 
-    fn stop_periodic_inner<D>(
+    async fn stop_periodic_inner<D>(
         mut self,
         delay: &mut D,
     ) -> Result<Sht3x<I2C, SingleShotMode>, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command(CMD_BREAK)?;
-        delay.delay_ms(COMMAND_DELAY_MS);
+        self.write_command(CMD_BREAK).await?;
+        delay.delay_ms(COMMAND_DELAY_MS).await;
         Ok(self.into_mode())
     }
 
-    fn write_command(&mut self, command: u16) -> Result<(), I2C::Error> {
+    async fn write_command(&mut self, command: u16) -> Result<(), I2C::Error> {
         self.i2c
             .write(self.address, &command.to_be_bytes())
+            .await
             .map_err(crate::Error::Bus)
     }
 
-    fn write_command_and_wait<D>(&mut self, command: u16, delay: &mut D) -> Result<(), I2C::Error>
+    async fn write_command_and_wait<D>(
+        &mut self,
+        command: u16,
+        delay: &mut D,
+    ) -> Result<(), I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command(command)?;
-        delay.delay_ms(COMMAND_DELAY_MS);
+        self.write_command(command).await?;
+        delay.delay_ms(COMMAND_DELAY_MS).await;
         Ok(())
     }
 
-    fn measure_raw_after_delay<D>(
+    async fn measure_raw_after_delay<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
         delay_ms: u32,
     ) -> Result<RawMeasurement, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command(repeatability.single_shot_command(false))?;
-        delay.delay_ms(delay_ms);
-        self.read_raw_measurement()
+        self.write_command(repeatability.single_shot_command(false))
+            .await?;
+        delay.delay_ms(delay_ms).await;
+        self.read_raw_measurement().await
     }
 
-    fn measure_temperature_raw_after_delay<D>(
+    async fn measure_temperature_raw_after_delay<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
         delay_ms: u32,
     ) -> Result<u16, I2C::Error>
     where
-        D: DelayNs,
+        D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command(repeatability.single_shot_command(false))?;
-        delay.delay_ms(delay_ms);
-        self.read_raw_temperature()
+        self.write_command(repeatability.single_shot_command(false))
+            .await?;
+        delay.delay_ms(delay_ms).await;
+        self.read_raw_temperature().await
     }
 
-    fn read_raw_measurement(&mut self) -> Result<RawMeasurement, I2C::Error> {
+    async fn read_raw_measurement(&mut self) -> Result<RawMeasurement, I2C::Error> {
         let mut data = [0; 6];
         self.i2c
             .read(self.address, &mut data)
+            .await
             .map_err(crate::Error::Bus)?;
         parse_raw_measurement(data)
     }
 
-    fn read_raw_temperature(&mut self) -> Result<u16, I2C::Error> {
+    async fn read_raw_temperature(&mut self) -> Result<u16, I2C::Error> {
         let mut data = [0; 3];
         self.i2c
             .read(self.address, &mut data)
+            .await
             .map_err(crate::Error::Bus)?;
         parse_raw_temperature(data)
     }

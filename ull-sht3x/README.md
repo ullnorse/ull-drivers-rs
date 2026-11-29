@@ -1,7 +1,7 @@
 # ull-sht3x
 
 `no_std` Rust driver for Sensirion SHT3x-DIS humidity and temperature sensors
-using `embedded-hal` 1.0 I2C traits.
+using `embedded-hal-async` 1.0 I2C traits.
 
 Supported parts include SHT30-DIS, SHT31-DIS, and SHT35-DIS. The usual I2C
 address is `0x44`; use `Address::ALTERNATE` for `0x45` when ADDR is tied high.
@@ -13,42 +13,41 @@ address is `0x44`; use `Address::ALTERNATE` for `0x45` when ADDR is tied high.
 - Temperature-only reads when humidity is not needed
 - Periodic acquisition and ART mode with typestate mode transitions
 - Status register, soft reset, general-call reset, and heater control
-- `no_std`
-- Optional `async` and `defmt` support
+- `no_std`, async, optional `defmt`
 
 ## Usage
 
 ```rust,no_run
-use embedded_hal::delay::DelayNs;
+use embedded_hal_async::{delay::DelayNs, i2c::I2c};
 use ull_sht3x::{Measurement, Repeatability, Sht3x};
 
-fn read_sht3x<I2C, D>(i2c: I2C, delay: &mut D) -> Result<Measurement, ull_sht3x::Error<I2C::Error>>
+async fn read_sht3x<I2C, D>(i2c: I2C, delay: &mut D) -> Result<Measurement, ull_sht3x::Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
     let mut sensor = Sht3x::new(i2c);
-    sensor.soft_reset(delay)?;
-    sensor.clear_status_and_wait(delay)?;
-    sensor.measure(delay, Repeatability::High)
+    sensor.soft_reset(delay).await?;
+    sensor.clear_status_and_wait(delay).await?;
+    sensor.measure(delay, Repeatability::High).await
 }
 ```
 
 Use `measure_raw` when you want raw sensor words or integer-only conversion:
 
 ```rust,no_run
-use embedded_hal::delay::DelayNs;
+use embedded_hal_async::{delay::DelayNs, i2c::I2c};
 use ull_sht3x::{FixedPointMeasurement, Repeatability, Sht3x};
 
-fn read_fixed_point<I2C, D>(
+async fn read_fixed_point<I2C, D>(
     sensor: &mut Sht3x<I2C>,
     delay: &mut D,
 ) -> Result<FixedPointMeasurement, ull_sht3x::Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
-    let raw = sensor.measure_raw(delay, Repeatability::High)?;
+    let raw = sensor.measure_raw(delay, Repeatability::High).await?;
     Ok(raw.to_fixed_point())
 }
 ```
@@ -73,10 +72,9 @@ mode follows the same shape with `start_art_and_wait`.
 All optional features are disabled by default:
 
 ```toml
-ull-sht3x = { version = "0.1.0", features = ["async", "defmt"] }
+ull-sht3x = { version = "0.1.0", features = ["defmt"] }
 ```
 
-- `async`: enables async methods using `embedded-hal-async` 1.0.
 - `defmt`: derives `defmt::Format` for public data and error types.
 
 ## Timing And Hardware Notes

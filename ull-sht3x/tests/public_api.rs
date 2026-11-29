@@ -1,13 +1,8 @@
-#[cfg(feature = "async")]
 use core::{
     future::Future,
     task::{Context, Poll, Waker},
 };
-use embedded_hal::{
-    delay::DelayNs,
-    i2c::{ErrorKind, ErrorType, I2c, NoAcknowledgeSource, Operation, SevenBitAddress},
-};
-#[cfg(feature = "async")]
+use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
 use std::pin::pin;
 use std::vec::Vec;
 use ull_sht3x::{
@@ -24,7 +19,7 @@ impl MockI2cError {
     }
 }
 
-impl embedded_hal::i2c::Error for MockI2cError {
+impl embedded_hal_async::i2c::Error for MockI2cError {
     fn kind(&self) -> ErrorKind {
         self.0
     }
@@ -68,33 +63,6 @@ impl ErrorType for MockI2c {
     type Error = MockI2cError;
 }
 
-impl I2c<SevenBitAddress> for MockI2c {
-    fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [Operation<'_>],
-    ) -> Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                Operation::Read(buffer) => match self.reads.remove(0) {
-                    ReadResponse::Data(data) => {
-                        assert_eq!(buffer.len(), data.len());
-                        buffer.copy_from_slice(&data);
-                    }
-                    ReadResponse::Error(error) => return Err(error),
-                },
-                Operation::Write(bytes) => self.writes.push(Write {
-                    address,
-                    bytes: bytes.to_vec(),
-                }),
-            }
-        }
-
-        Ok(())
-    }
-}
-
-#[cfg(feature = "async")]
 impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
     async fn transaction(
         &mut self,
@@ -126,22 +94,7 @@ struct MockDelay {
     delayed_ms: Vec<u32>,
 }
 
-impl DelayNs for MockDelay {
-    fn delay_ns(&mut self, _ns: u32) {}
-
-    fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-#[cfg(feature = "async")]
-#[derive(Debug, Default)]
-struct MockAsyncDelay {
-    delayed_ms: Vec<u32>,
-}
-
-#[cfg(feature = "async")]
-impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
+impl embedded_hal_async::delay::DelayNs for MockDelay {
     async fn delay_ns(&mut self, _ns: u32) {}
 
     async fn delay_ms(&mut self, ms: u32) {
@@ -149,7 +102,6 @@ impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
     }
 }
 
-#[cfg(feature = "async")]
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
@@ -178,148 +130,169 @@ fn measurement_bytes(temperature: u16, humidity: u16) -> Vec<u8> {
 }
 
 #[test]
-fn blocking_single_measurement_uses_public_api() {
-    let i2c = MockI2c::new([measurement_bytes(0x6666, 0x6666)]);
-    let mut sensor = Sht3x::with_address(i2c, Address::ALTERNATE);
-    let mut delay = MockDelay::default();
+fn single_measurement_uses_public_api() {
+    block_on(async {
+        let i2c = MockI2c::new([measurement_bytes(0x6666, 0x6666)]);
+        let mut sensor = Sht3x::with_address(i2c, Address::ALTERNATE);
+        let mut delay = MockDelay::default();
 
-    let measurement = sensor.measure(&mut delay, Repeatability::High).unwrap();
-    let i2c = sensor.release();
+        let measurement = sensor
+            .measure(&mut delay, Repeatability::High)
+            .await
+            .unwrap();
+        let i2c = sensor.release();
 
-    assert_measurement_close(measurement, 25.0, 40.0);
-    assert_eq!(delay.delayed_ms, Vec::from([15]));
-    assert_eq!(
-        i2c.writes,
-        Vec::from([Write {
-            address: 0x45,
-            bytes: Vec::from([0x24, 0x00]),
-        }])
-    );
+        assert_measurement_close(measurement, 25.0, 40.0);
+        assert_eq!(delay.delayed_ms, Vec::from([15]));
+        assert_eq!(
+            i2c.writes,
+            Vec::from([Write {
+                address: 0x45,
+                bytes: Vec::from([0x24, 0x00]),
+            }])
+        );
+    })
 }
 
 #[test]
 fn raw_measurement_supports_fixed_point_conversion() {
-    let i2c = MockI2c::new([measurement_bytes(0x6666, 0x6666)]);
-    let mut sensor = Sht3x::new(i2c);
-    let mut delay = MockDelay::default();
+    block_on(async {
+        let i2c = MockI2c::new([measurement_bytes(0x6666, 0x6666)]);
+        let mut sensor = Sht3x::new(i2c);
+        let mut delay = MockDelay::default();
 
-    let raw = sensor
-        .measure_raw(&mut delay, Repeatability::Medium)
-        .unwrap();
-    let i2c = sensor.release();
+        let raw = sensor
+            .measure_raw(&mut delay, Repeatability::Medium)
+            .await
+            .unwrap();
+        let i2c = sensor.release();
 
-    assert_eq!(
-        raw,
-        RawMeasurement {
-            temperature: 0x6666,
-            humidity: 0x6666,
-        }
-    );
-    assert_eq!(
-        raw.to_fixed_point(),
-        FixedPointMeasurement {
-            temperature_millicelsius: 25_000,
-            relative_humidity_hundredths: 4_000,
-        }
-    );
-    assert_eq!(delay.delayed_ms, Vec::from([6]));
-    assert_eq!(
-        i2c.writes,
-        Vec::from([Write {
-            address: 0x44,
-            bytes: Vec::from([0x24, 0x0B]),
-        }])
-    );
+        assert_eq!(
+            raw,
+            RawMeasurement {
+                temperature: 0x6666,
+                humidity: 0x6666,
+            }
+        );
+        assert_eq!(
+            raw.to_fixed_point(),
+            FixedPointMeasurement {
+                temperature_millicelsius: 25_000,
+                relative_humidity_hundredths: 4_000,
+            }
+        );
+        assert_eq!(delay.delayed_ms, Vec::from([6]));
+        assert_eq!(
+            i2c.writes,
+            Vec::from([Write {
+                address: 0x44,
+                bytes: Vec::from([0x24, 0x0B]),
+            }])
+        );
+    })
 }
 
 #[test]
 fn periodic_fetch_maps_read_header_nack_to_not_ready() {
-    let i2c =
-        MockI2c::with_read_responses([ReadResponse::Error(MockI2cError::no_ack_read_header())]);
-    let sensor = Sht3x::new(i2c);
-    let mut sensor = sensor
-        .start_periodic(Repeatability::Low, PeriodicRate::Mps1)
-        .unwrap();
+    block_on(async {
+        let i2c =
+            MockI2c::with_read_responses([ReadResponse::Error(MockI2cError::no_ack_read_header())]);
+        let sensor = Sht3x::new(i2c);
+        let mut sensor = sensor
+            .start_periodic(Repeatability::Low, PeriodicRate::Mps1)
+            .await
+            .unwrap();
 
-    assert_eq!(sensor.fetch(), Err(Error::NotReady));
+        assert_eq!(sensor.fetch().await, Err(Error::NotReady));
 
-    let i2c = sensor.release();
-    assert_eq!(
-        i2c.writes,
-        Vec::from([
-            Write {
-                address: 0x44,
-                bytes: Vec::from([0x21, 0x2D]),
-            },
-            Write {
-                address: 0x44,
-                bytes: Vec::from([0xE0, 0x00]),
-            },
-        ])
-    );
+        let i2c = sensor.release();
+        assert_eq!(
+            i2c.writes,
+            Vec::from([
+                Write {
+                    address: 0x44,
+                    bytes: Vec::from([0x21, 0x2D]),
+                },
+                Write {
+                    address: 0x44,
+                    bytes: Vec::from([0xE0, 0x00]),
+                },
+            ])
+        );
+    })
 }
 
 #[test]
 fn periodic_mode_returns_single_shot_driver_after_stop() {
-    let i2c = MockI2c::new([
-        measurement_bytes(0x6666, 0x6666),
-        measurement_bytes(0x6666, 0x6666),
-    ]);
-    let mut delay = MockDelay::default();
+    block_on(async {
+        let i2c = MockI2c::new([
+            measurement_bytes(0x6666, 0x6666),
+            measurement_bytes(0x6666, 0x6666),
+        ]);
+        let mut delay = MockDelay::default();
 
-    let mut sensor = Sht3x::new(i2c)
-        .start_periodic_and_wait(&mut delay, Repeatability::Low, PeriodicRate::Mps1)
-        .unwrap();
-    let periodic = sensor.fetch().unwrap();
-    let mut sensor = sensor.stop_periodic(&mut delay).unwrap();
-    let single_shot = sensor.measure(&mut delay, Repeatability::Low).unwrap();
-    let i2c = sensor.release();
+        let mut sensor = Sht3x::new(i2c)
+            .start_periodic_and_wait(&mut delay, Repeatability::Low, PeriodicRate::Mps1)
+            .await
+            .unwrap();
+        let periodic = sensor.fetch().await.unwrap();
+        let mut sensor = sensor.stop_periodic(&mut delay).await.unwrap();
+        let single_shot = sensor
+            .measure(&mut delay, Repeatability::Low)
+            .await
+            .unwrap();
+        let i2c = sensor.release();
 
-    assert_measurement_close(periodic, 25.0, 40.0);
-    assert_measurement_close(single_shot, 25.0, 40.0);
-    assert_eq!(delay.delayed_ms, Vec::from([1, 1, 4]));
-    assert_eq!(
-        i2c.writes,
-        Vec::from([
-            Write {
-                address: 0x44,
-                bytes: Vec::from([0x21, 0x2D]),
-            },
-            Write {
-                address: 0x44,
-                bytes: Vec::from([0xE0, 0x00]),
-            },
-            Write {
-                address: 0x44,
-                bytes: Vec::from([0x30, 0x93]),
-            },
-            Write {
-                address: 0x44,
-                bytes: Vec::from([0x24, 0x16]),
-            },
-        ])
-    );
+        assert_measurement_close(periodic, 25.0, 40.0);
+        assert_measurement_close(single_shot, 25.0, 40.0);
+        assert_eq!(delay.delayed_ms, Vec::from([1, 1, 4]));
+        assert_eq!(
+            i2c.writes,
+            Vec::from([
+                Write {
+                    address: 0x44,
+                    bytes: Vec::from([0x21, 0x2D]),
+                },
+                Write {
+                    address: 0x44,
+                    bytes: Vec::from([0xE0, 0x00]),
+                },
+                Write {
+                    address: 0x44,
+                    bytes: Vec::from([0x30, 0x93]),
+                },
+                Write {
+                    address: 0x44,
+                    bytes: Vec::from([0x24, 0x16]),
+                },
+            ])
+        );
+    })
 }
 
-#[cfg(feature = "async")]
 #[test]
-fn async_measurement_smoke_test() {
-    let i2c = MockI2c::new([measurement_bytes(0x6666, 0x6666)]);
-    let mut sensor = Sht3x::new(i2c);
-    let mut delay = MockAsyncDelay::default();
+fn measurement_smoke_test() {
+    block_on(async {
+        let i2c = MockI2c::new([measurement_bytes(0x6666, 0x6666)]);
+        let mut sensor = Sht3x::new(i2c);
+        let mut delay = MockDelay::default();
 
-    let measurement = block_on(sensor.measure_async(&mut delay, Repeatability::High)).unwrap();
-    let i2c = sensor.release();
+        let measurement = sensor
+            .measure(&mut delay, Repeatability::High)
+            .await
+            .unwrap();
+        let i2c = sensor.release();
 
-    assert_measurement_close(measurement, 25.0, 40.0);
-    assert_eq!(delay.delayed_ms, Vec::from([15]));
-    assert_eq!(
-        i2c.writes,
-        Vec::from([Write {
-            address: 0x44,
-            bytes: Vec::from([0x24, 0x00]),
-        }])
-    );
+        assert_measurement_close(measurement, 25.0, 40.0);
+        assert_eq!(delay.delayed_ms, Vec::from([15]));
+        assert_eq!(
+            i2c.writes,
+            Vec::from([Write {
+                address: 0x44,
+                bytes: Vec::from([0x24, 0x00]),
+            }])
+        );
+    })
 }
 
 fn assert_measurement_close(

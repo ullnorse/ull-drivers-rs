@@ -343,14 +343,14 @@ pub(crate) fn parse_raw_measurement<E>(data: [u8; 6]) -> Result<RawMeasurement, 
 
 pub(crate) fn map_fetch_error<BusError>(error: Error<BusError>) -> Error<BusError>
 where
-    BusError: embedded_hal::i2c::Error,
+    BusError: embedded_hal_async::i2c::Error,
 {
     match error {
         Error::Bus(bus_error)
             if matches!(
                 bus_error.kind(),
-                embedded_hal::i2c::ErrorKind::NoAcknowledge(
-                    embedded_hal::i2c::NoAcknowledgeSource::Address
+                embedded_hal_async::i2c::ErrorKind::NoAcknowledge(
+                    embedded_hal_async::i2c::NoAcknowledgeSource::Address
                 )
             ) =>
         {
