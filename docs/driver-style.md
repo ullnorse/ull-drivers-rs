@@ -136,6 +136,28 @@ or data/command lines) keep the `embedded-hal` traits.
 Protocol logic (command encoding, CRC, parsing, unit conversion) stays in pure
 functions in `types.rs`, so most tests need no executor.
 
+## Cancellation
+
+A caller can drop any async method partway, for example in a `select` with a
+timeout. Dropping the future does not stop work the device already started.
+
+Every public method that starts device work outliving a dropped call (a
+conversion, reset, heater pulse, refresh or erase) has a `# Cancellation`
+section in its docs that states:
+
+- what keeps running on the device and whether a result is lost
+- what the caller must do before the next command: wait a stated time, poll a
+  status bit, or reset
+
+The crate README has a `Cancellation` table with one row per such method.
+Methods that are a single bus transfer and raw escape hatches need no section:
+what happens to an interrupted transfer is the HAL's concern, and escape
+hatches leave sequencing to the caller.
+
+Statements about device behavior come from the datasheet or a hardware check,
+never from guesses. Where the datasheet is silent, the docs give the
+conservative rule (wait the full operation time) instead.
+
 ## Typestate
 
 Typestate is used when it prevents real invalid device behavior:
@@ -167,6 +189,13 @@ plus the escape hatches that are useful for real hardware work.
 
 ## Tests And Examples
 
+Bus tests use `embedded-hal-mock` (`eh1` with `embedded-hal-async`) and
+`embassy_futures::block_on`, both as dev-dependencies; crates do not carry their
+own mock buses. Each test lists the exact bus transactions and delays it
+expects (`CheckedDelay` where the timing is part of the behavior, `NoopDelay`
+otherwise) and calls `.done()` on every mock, so a missing or extra transfer
+fails the test. Bus errors are injected with `Transaction::with_error`.
+
 Every driver has a `tests/public_api.rs` smoke test that uses the crate as an
 external user would. It covers:
 
@@ -187,6 +216,7 @@ Each crate README states:
 - the simple usage path
 - optional features
 - hardware or timing caveats that affect real use
+- the `Cancellation` table, when any method has one
 
 Workspace docs describe policy and style. Crate docs describe the driver a user
 has in front of them.

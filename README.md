@@ -56,7 +56,7 @@ ull-drivers-rs/
 │   ├── src/
 │   │   ├── lib.rs           docs and re-exports
 │   │   ├── types.rs         config, values, Address, Error
-│   │   ├── tests.rs         unit tests against a mock bus
+│   │   ├── tests.rs         unit tests against embedded-hal-mock
 │   │   └── driver/          mod.rs (shared), io.rs (bus methods)
 │   ├── tests/public_api.rs
 │   ├── examples/
