@@ -81,3 +81,21 @@ INT_SOURCE = 0, read INT_STATUS, write INT_CONFIG, then enable data ready.
 - Not every ODR/OSR combination is valid in normal mode. `odr_osr_valid` reads
   OSR_EFF.odr_is_valid; the sensor falls back to default oversampling when it is
   invalid.
+
+## Cancellation
+
+The bus methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. A dropped call does not stop work the sensor already
+started:
+
+| Method | Dropped after the command write |
+|---|---|
+| `soft_reset` | reset still runs; wait 2 ms |
+| `init` | reset still runs; wait 2 ms, then call `init` again |
+| `set_power_mode`, `set_standby` | mode switch still happens; wait 3 ms before configuration writes |
+| `configure` | standby switch still happens, wait 3 ms; configuration may be partial, call `configure` again |
+| `measure_forced` | conversion finishes, sensor returns to standby, result lost; wait the conversion time (9 ms at the default oversampling) |
+| `configure_data_ready_interrupt` | interrupt may stay disabled; call it again |
+
+The other methods are single transfers or reads. The raw escape hatches leave
+sequencing to the caller.

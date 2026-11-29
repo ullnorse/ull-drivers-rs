@@ -32,6 +32,12 @@ where
     ///
     /// The sensor does not acknowledge this write (p. 66), so a NACK from the
     /// bus is treated as success. All user configuration returns to defaults.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the wait, the reset still runs and the sensor
+    /// is back at its defaults; wait 2 ms (the reset time this method uses) before the
+    /// next command.
     pub async fn soft_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -54,6 +60,13 @@ where
     /// without error, then INT_STATUS is read to clear the reset flag.
     ///
     /// Wait 2 ms after power-up before calling this (`t_powup`, p. 10).
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the reset wait, the reset still runs; wait 2 ms.
+    /// Dropped later, the reset is done but the final INT_STATUS read may not have
+    /// happened, so the reset flag can still be set. Call `init` again; it resets the
+    /// sensor once more and repeats the checks.
     pub async fn init<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -78,6 +91,12 @@ where
     ///
     /// Modes can only be entered from standby (Figure 2, p. 17). Switching to
     /// standby takes up to 2.5 ms; use [`Self::set_standby`] to wait for it.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the ODR_CONFIG write, the sensor still switches
+    /// to the requested mode. Switching to standby takes up to 2.5 ms; wait 3 ms
+    /// before writing configuration registers, which only take effect in standby.
     pub async fn set_power_mode(&mut self, mode: PowerMode) -> Result<(), I2C::Error> {
         let odr = self.read_register(REG_ODR_CONFIG).await?;
         self.write_register(REG_ODR_CONFIG, (odr & !PWR_MODE_MASK) | mode as u8)
@@ -85,6 +104,11 @@ where
     }
 
     /// Switches to standby and waits the 2.5 ms transition time (rounded up to 3 ms).
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the wait, the sensor still reaches standby;
+    /// wait 3 ms before the next command.
     pub async fn set_standby<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -98,6 +122,14 @@ where
     ///
     /// Goes to standby first if needed (configuration writes are lost in other
     /// modes, p. 18), then writes DSP_IIR, OSR_CONFIG and ODR_CONFIG.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. This is a mode check, an optional standby switch and three
+    /// register writes. Dropped during the standby wait, the sensor still reaches
+    /// standby; wait 3 ms. Dropped between the DSP_IIR, OSR_CONFIG and ODR_CONFIG
+    /// writes, the sensor holds a partial configuration. Call `configure` again, it
+    /// rewrites all three.
     pub async fn configure<D>(&mut self, delay: &mut D, config: &Config) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -127,6 +159,14 @@ where
     /// in another mode, triggers forced mode, waits start-up plus conversion
     /// time for the configured oversampling, then burst-reads the data
     /// registers. The sensor returns to standby by itself.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after forced mode was triggered, the conversion keeps
+    /// running, the sensor returns to standby by itself and the result is lost. Wait
+    /// the conversion time this method uses (9 ms at the default oversampling, see the
+    /// README) before the next command, or longer for higher oversampling. Dropped
+    /// during the first standby wait, the sensor still reaches standby; wait 3 ms.
     pub async fn measure_forced<D>(&mut self, delay: &mut D) -> Result<RawMeasurement, I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -200,6 +240,13 @@ where
     /// INT_SOURCE.drdy_data_reg_en. Pass [`InterruptConfig::default`] to keep
     /// the reset pin behaviour (latched, active low, open drain); nothing is
     /// changed to push-pull unless `config.output` says so.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. This is four steps (INT_SOURCE = 0, read INT_STATUS, write
+    /// INT_CONFIG, set INT_SOURCE.drdy_data_reg_en). Dropped before the last write,
+    /// the data-ready interrupt stays disabled, with INT_CONFIG possibly already
+    /// written. Call it again; the sequence can be repeated.
     pub async fn configure_data_ready_interrupt(
         &mut self,
         config: &InterruptConfig,
