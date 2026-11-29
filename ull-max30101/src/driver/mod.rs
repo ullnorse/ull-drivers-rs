@@ -1,7 +1,4 @@
-mod blocking;
-
-#[cfg(feature = "async")]
-mod r#async;
+mod io;
 
 use crate::types::{
     Address, BYTES_PER_CHANNEL, Error, FifoFormat, FifoStatus, PART_ID, Result, Sample,
@@ -79,7 +76,7 @@ fn decode_samples(format: FifoFormat, bytes: &[u8], samples: &mut [Sample]) {
     }
 }
 
-/// Maxim MAX30101 embedded-hal 1.0 I2C driver.
+/// Maxim MAX30101 embedded-hal-async 1.0 I2C driver.
 ///
 /// Typical flow: [`Self::init`], [`Self::configure`], then drain the FIFO
 /// with [`Self::read_fifo`] when [`Self::fifo_status`] or the A_FULL

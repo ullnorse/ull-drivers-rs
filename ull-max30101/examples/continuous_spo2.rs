@@ -1,4 +1,4 @@
-use embedded_hal::delay::DelayNs;
+use embedded_hal_async::delay::DelayNs;
 use ull_max30101::{
     AdcRange, Config, Error, FifoConfig, InterruptEnable, LedAmplitudes, Max30101, Mode,
     PulseWidth, Sample, SampleRate, Spo2Config,
@@ -12,17 +12,17 @@ use ull_max30101::{
 /// Wire the sensor's INT pin (open-drain, active low) to a GPIO and run the
 /// loop body when it goes low, or poll `fifo_status()?.available()` instead.
 #[allow(dead_code)]
-fn stream_spo2<I2C, D>(
+async fn stream_spo2<I2C, D>(
     i2c: I2C,
     delay: &mut D,
     mut handle: impl FnMut(&[Sample], u8),
 ) -> Result<(), Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: embedded_hal_async::i2c::I2c,
     D: DelayNs,
 {
     let mut sensor = Max30101::new(i2c);
-    sensor.init(delay)?;
+    sensor.init(delay).await?;
 
     let config = Config {
         mode: Mode::Spo2,
@@ -41,21 +41,23 @@ where
         // 17 unread samples.
         fifo: FifoConfig::default(),
     };
-    sensor.configure(&config)?;
-    sensor.set_interrupt_enable(InterruptEnable {
-        a_full: true,
-        ..InterruptEnable::default()
-    })?;
+    sensor.configure(&config).await?;
+    sensor
+        .set_interrupt_enable(InterruptEnable {
+            a_full: true,
+            ..InterruptEnable::default()
+        })
+        .await?;
 
     let mut buffer = [Sample::default(); 32];
     loop {
         // Read the status before the FIFO: both reads clear every flag and
         // release INT.
-        if sensor.interrupt_status()?.a_full {
-            let read = sensor.read_fifo(&mut buffer)?;
+        if sensor.interrupt_status().await?.a_full {
+            let read = sensor.read_fifo(&mut buffer).await?;
             handle(&buffer[..read.samples], read.lost);
         }
-        delay.delay_ms(100);
+        delay.delay_ms(100).await;
     }
 }
 

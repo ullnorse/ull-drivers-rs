@@ -1,7 +1,7 @@
 # ull-max30101
 
 `no_std` Rust driver for the Maxim MAX30101 pulse oximeter and heart-rate
-sensor using `embedded-hal` 1.0 I2C traits. It targets the MikroE Heart rate 4
+sensor using `embedded-hal-async` 1.0 I2C traits. It targets the MikroE Heart rate 4
 click as well as bare modules. The driver reads raw LED samples; it does not
 include an HR or SpO2 algorithm.
 
@@ -24,36 +24,35 @@ against datasheet 19-8453 Rev 2, 9/18.
 - Shutdown and wake
 - Die temperature in 1/16 degC steps
 - Raw register read/write
-- `no_std`, optional `async` and `defmt`
+- `no_std`, async, optional `defmt`
 
 ## Usage
 
 ```rust,no_run
-use embedded_hal::delay::DelayNs;
+use embedded_hal_async::delay::DelayNs;
 use ull_max30101::{Config, FifoRead, Max30101, Sample};
 
-fn read<I2C, D>(i2c: I2C, delay: &mut D) -> Result<FifoRead, ull_max30101::Error<I2C::Error>>
+async fn read<I2C, D>(i2c: I2C, delay: &mut D) -> Result<FifoRead, ull_max30101::Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: embedded_hal_async::i2c::I2c,
     D: DelayNs,
 {
     let mut sensor = Max30101::new(i2c);
-    sensor.init(delay)?;
+    sensor.init(delay).await?;
     // Default: SpO2 mode, red and IR, 100 sps, 18-bit, average of 4.
-    sensor.configure(&Config::default())?;
-    delay.delay_ms(500);
+    sensor.configure(&Config::default()).await?;
+    delay.delay_ms(500).await;
     let mut samples = [Sample::default(); 32];
-    sensor.read_fifo(&mut samples)
+    sensor.read_fifo(&mut samples).await
 }
 ```
 
 ## Optional Features
 
 ```toml
-ull-max30101 = { version = "0.1.0", features = ["async", "defmt"] }
+ull-max30101 = { version = "0.1.0", features = ["defmt"] }
 ```
 
-- `async`: `*_async` methods using `embedded-hal-async` 1.0.
 - `defmt`: derives `defmt::Format` for public data and error types.
 
 ## Hardware And Timing Notes

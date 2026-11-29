@@ -1,15 +1,10 @@
 #![allow(dead_code)]
 
-#[cfg(feature = "async")]
 use core::{
     future::Future,
     task::{Context, Poll, Waker},
 };
-use embedded_hal::{
-    delay::DelayNs,
-    i2c::{ErrorKind, ErrorType, I2c, NoAcknowledgeSource, Operation, SevenBitAddress},
-};
-#[cfg(feature = "async")]
+use embedded_hal_async::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource};
 use std::pin::pin;
 use std::vec::Vec;
 use ull_max30101::{
@@ -32,7 +27,7 @@ impl MockI2cError {
     }
 }
 
-impl embedded_hal::i2c::Error for MockI2cError {
+impl embedded_hal_async::i2c::Error for MockI2cError {
     fn kind(&self) -> ErrorKind {
         self.0
     }
@@ -137,23 +132,6 @@ impl ErrorType for MockI2c {
     type Error = MockI2cError;
 }
 
-impl I2c<SevenBitAddress> for MockI2c {
-    fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [Operation<'_>],
-    ) -> core::result::Result<(), Self::Error> {
-        for operation in operations {
-            match operation {
-                Operation::Read(buffer) => self.run(address, MockOp::Read(buffer))?,
-                Operation::Write(bytes) => self.run(address, MockOp::Write(bytes))?,
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "async")]
 impl embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress> for MockI2c {
     async fn transaction(
         &mut self,
@@ -179,22 +157,7 @@ struct MockDelay {
     delayed_ms: Vec<u32>,
 }
 
-impl DelayNs for MockDelay {
-    fn delay_ns(&mut self, _ns: u32) {}
-
-    fn delay_ms(&mut self, ms: u32) {
-        self.delayed_ms.push(ms);
-    }
-}
-
-#[cfg(feature = "async")]
-#[derive(Debug, Default)]
-struct MockAsyncDelay {
-    delayed_ms: Vec<u32>,
-}
-
-#[cfg(feature = "async")]
-impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
+impl embedded_hal_async::delay::DelayNs for MockDelay {
     async fn delay_ns(&mut self, _ns: u32) {}
 
     async fn delay_ms(&mut self, ms: u32) {
@@ -202,7 +165,6 @@ impl embedded_hal_async::delay::DelayNs for MockAsyncDelay {
     }
 }
 
-#[cfg(feature = "async")]
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
@@ -228,137 +190,117 @@ fn default_address_is_0x57() {
 
 #[test]
 fn start_up_and_drain_flow() {
-    let mut driver = Max30101::new(MockI2c::new([
-        Vec::from([0x00]),             // MODE after reset
-        Vec::from([0x15]),             // PART_ID
-        Vec::from([0x03, 0x00, 0x01]), // WR 3, OVF 0, RD 1: two samples
-        // Red 0x00001, IR 0x00002; red 0x3FFFF, IR 0x20000 (18-bit, spo2).
-        Vec::from([
-            0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x03, 0xFF, 0xFF, 0x02, 0x00, 0x00,
-        ]),
-    ]));
-    let mut delay = MockDelay::default();
-    let config = Config {
-        mode: Mode::Spo2,
-        spo2: Spo2Config {
-            adc_range: AdcRange::Na4096,
-            sample_rate: SampleRate::Hz100,
-            pulse_width: PulseWidth::Us411,
-        },
-        fifo: FifoConfig {
-            almost_full: AlmostFull::unread(24).unwrap(),
-            ..FifoConfig::default()
-        },
-        ..Config::default()
-    };
+    block_on(async {
+        let mut driver = Max30101::new(MockI2c::new([
+            Vec::from([0x00]),             // MODE after reset
+            Vec::from([0x15]),             // PART_ID
+            Vec::from([0x03, 0x00, 0x01]), // WR 3, OVF 0, RD 1: two samples
+            // Red 0x00001, IR 0x00002; red 0x3FFFF, IR 0x20000 (18-bit, spo2).
+            Vec::from([
+                0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x03, 0xFF, 0xFF, 0x02, 0x00, 0x00,
+            ]),
+        ]));
+        let mut delay = MockDelay::default();
+        let config = Config {
+            mode: Mode::Spo2,
+            spo2: Spo2Config {
+                adc_range: AdcRange::Na4096,
+                sample_rate: SampleRate::Hz100,
+                pulse_width: PulseWidth::Us411,
+            },
+            fifo: FifoConfig {
+                almost_full: AlmostFull::unread(24).unwrap(),
+                ..FifoConfig::default()
+            },
+            ..Config::default()
+        };
 
-    driver.init(&mut delay).unwrap();
-    driver.configure(&config).unwrap();
-    let mut samples = [Sample::default(); 4];
-    let read = driver.read_fifo(&mut samples).unwrap();
-    let i2c = driver.release();
+        driver.init(&mut delay).await.unwrap();
+        driver.configure(&config).await.unwrap();
+        let mut samples = [Sample::default(); 4];
+        let read = driver.read_fifo(&mut samples).await.unwrap();
+        let i2c = driver.release();
 
-    assert_eq!(
-        read,
-        FifoRead {
-            samples: 2,
-            lost: 0
-        }
-    );
-    assert_eq!(samples[0].red, Some(1));
-    assert_eq!(samples[0].ir, Some(2));
-    assert_eq!(samples[1].red, Some(0x3FFFF));
-    assert_eq!(samples[1].ir, Some(0x20000));
-    assert_eq!(samples[1].green, None);
-    assert!(i2c.writes().contains(&Vec::from([0x09, 0x03])));
-    assert!(i2c.events.iter().all(|event| matches!(
-        event,
-        Event::Write { address: 0x57, .. } | Event::Read { address: 0x57, .. }
-    )));
+        assert_eq!(
+            read,
+            FifoRead {
+                samples: 2,
+                lost: 0
+            }
+        );
+        assert_eq!(samples[0].red, Some(1));
+        assert_eq!(samples[0].ir, Some(2));
+        assert_eq!(samples[1].red, Some(0x3FFFF));
+        assert_eq!(samples[1].ir, Some(0x20000));
+        assert_eq!(samples[1].green, None);
+        assert!(i2c.writes().contains(&Vec::from([0x09, 0x03])));
+        assert!(i2c.events.iter().all(|event| matches!(
+            event,
+            Event::Write { address: 0x57, .. } | Event::Read { address: 0x57, .. }
+        )));
+    })
 }
 
 #[test]
 fn interrupts_and_raw_registers() {
-    let mut driver = Max30101::new(MockI2c::new([Vec::from([0x80, 0x00]), Vec::from([0x42])]));
-    driver
-        .set_interrupt_enable(InterruptEnable {
-            a_full: true,
-            ..InterruptEnable::default()
-        })
-        .unwrap();
-    assert!(driver.interrupt_status().unwrap().a_full);
-    assert_eq!(driver.read_register(0x08).unwrap(), 0x42);
-    assert_eq!(
-        driver.release().writes(),
-        Vec::from([Vec::from([0x02, 0x80, 0x00])])
-    );
+    block_on(async {
+        let mut driver = Max30101::new(MockI2c::new([Vec::from([0x80, 0x00]), Vec::from([0x42])]));
+        driver
+            .set_interrupt_enable(InterruptEnable {
+                a_full: true,
+                ..InterruptEnable::default()
+            })
+            .await
+            .unwrap();
+        assert!(driver.interrupt_status().await.unwrap().a_full);
+        assert_eq!(driver.read_register(0x08).await.unwrap(), 0x42);
+        assert_eq!(
+            driver.release().writes(),
+            Vec::from([Vec::from([0x02, 0x80, 0x00])])
+        );
+    })
 }
 
 #[test]
 fn multi_led_config_is_validated() {
-    assert_eq!(Slots::new(&[Led::Red, Led::Green, Led::Red]), None);
-    let slots = Slots::new(&[Led::Red, Led::Ir, Led::Green]).unwrap();
-    // Three LEDs at 400 sps leave no room for 411 us pulses.
-    let config = Config {
-        mode: Mode::MultiLed(slots),
-        spo2: Spo2Config {
-            sample_rate: SampleRate::Hz400,
-            ..Spo2Config::default()
-        },
-        ..Config::default()
-    };
-    assert!(!config.is_valid());
-    let mut driver = Max30101::new(MockI2c::default());
-    assert!(matches!(
-        driver.configure(&config),
-        Err(Error::InvalidConfig)
-    ));
-    assert_eq!(config.mode.slots().count(), 3);
+    block_on(async {
+        assert_eq!(Slots::new(&[Led::Red, Led::Green, Led::Red]), None);
+        let slots = Slots::new(&[Led::Red, Led::Ir, Led::Green]).unwrap();
+        // Three LEDs at 400 sps leave no room for 411 us pulses.
+        let config = Config {
+            mode: Mode::MultiLed(slots),
+            spo2: Spo2Config {
+                sample_rate: SampleRate::Hz400,
+                ..Spo2Config::default()
+            },
+            ..Config::default()
+        };
+        assert!(!config.is_valid());
+        let mut driver = Max30101::new(MockI2c::default());
+        assert!(matches!(
+            driver.configure(&config).await,
+            Err(Error::InvalidConfig)
+        ));
+        assert_eq!(config.mode.slots().count(), 3);
+    })
 }
 
 #[test]
 fn errors_are_visible_to_callers() {
-    let mut driver = Max30101::new(MockI2c::new([Vec::from([0x00])]));
-    assert!(matches!(
-        driver.check_part_id(),
-        Err(Error::UnexpectedPartId(0x00))
-    ));
-    assert!(matches!(
-        driver.read_fifo(&mut [Sample::default(); 1]),
-        Err(Error::NotConfigured)
-    ));
-    let mut driver = Max30101::new(MockI2c::failing_writes());
-    assert!(matches!(driver.write_register(0x09, 0), Err(Error::Bus(_))));
-}
-
-#[cfg(feature = "async")]
-#[test]
-fn async_flow_matches_blocking() {
-    let reads = || {
-        [
-            Vec::from([0x00]),
-            Vec::from([0x15]),
-            Vec::from([0x01, 0x00, 0x00]),
-            Vec::from([0x00, 0x00, 0x05, 0x00, 0x00, 0x06]),
-        ]
-    };
-    let config = Config::default();
-    let mut blocking = Max30101::new(MockI2c::new(reads()));
-    let mut delay = MockDelay::default();
-    blocking.init(&mut delay).unwrap();
-    blocking.configure(&config).unwrap();
-    let mut samples = [Sample::default(); 2];
-    let read = blocking.read_fifo(&mut samples).unwrap();
-
-    let mut driver = Max30101::new(MockI2c::new(reads()));
-    let mut async_delay = MockAsyncDelay::default();
-    block_on(driver.init_async(&mut async_delay)).unwrap();
-    block_on(driver.configure_async(&config)).unwrap();
-    let mut async_samples = [Sample::default(); 2];
-    let async_read = block_on(driver.read_fifo_async(&mut async_samples)).unwrap();
-
-    assert_eq!((read, samples), (async_read, async_samples));
-    assert_eq!(samples[0].red, Some(5));
-    assert_eq!(blocking.release().events, driver.release().events);
-    assert_eq!(delay.delayed_ms, async_delay.delayed_ms);
+    block_on(async {
+        let mut driver = Max30101::new(MockI2c::new([Vec::from([0x00])]));
+        assert!(matches!(
+            driver.check_part_id().await,
+            Err(Error::UnexpectedPartId(0x00))
+        ));
+        assert!(matches!(
+            driver.read_fifo(&mut [Sample::default(); 1]).await,
+            Err(Error::NotConfigured)
+        ));
+        let mut driver = Max30101::new(MockI2c::failing_writes());
+        assert!(matches!(
+            driver.write_register(0x09, 0).await,
+            Err(Error::Bus(_))
+        ));
+    })
 }
