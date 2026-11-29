@@ -130,6 +130,14 @@ where
     ///
     /// If the alert condition still holds (for example VCELL is still below
     /// `VALRT.MIN`), the IC may assert ALRT again on a later sample.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. This is four transfers (read STATUS, write STATUS, read
+    /// CONFIG, write CONFIG). Dropped after the STATUS write but before the
+    /// CONFIG write, the alert flags are cleared and `CONFIG.ALRT` is still set,
+    /// so the ALRT pin stays low and the pending STATUS is lost. Call
+    /// `clear_alert` again; it clears `CONFIG.ALRT` even when STATUS is empty.
     pub async fn clear_alert(&mut self) -> Result<Status, I2C::Error> {
         let status = self.status().await?;
         self.write_register(REG_STATUS, status.0 & !STATUS_ALERT_FLAGS & 0xFF00)
@@ -171,6 +179,12 @@ where
     ///
     /// The IC halts and cannot track self-discharge while asleep. Sleep does
     /// not clear alerts. Only `CONFIG.SLEEP = 0` wakes it (see [`Self::wake`]).
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. This is two writes. Dropped after the `MODE.EnSleep` write but
+    /// before `CONFIG.SLEEP`, the IC is not asleep, but it may sleep by itself when
+    /// SDA and SCL stay low for 2.5 s (see the README). Call `enter_sleep` again.
     pub async fn enter_sleep(&mut self) -> Result<(), I2C::Error> {
         self.write_register(REG_MODE, MODE_ENSLEEP).await?;
         self.update_config(CONFIG_SLEEP, CONFIG_SLEEP).await

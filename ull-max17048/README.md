@@ -80,3 +80,18 @@ ull-max17048 = { version = "0.1.0", features = ["defmt"] }
   the sign encoding).
 - The first SOC value is available about 1 s after power-up. A freshly powered
   gauge has `STATUS.RI` set; use `clear_reset_indicator` once configured.
+
+## Cancellation
+
+The bus methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. The gauge starts no timed operation, so a dropped call
+can only leave a multi-step sequence half done:
+
+| Method | Dropped between steps |
+|---|---|
+| `clear_alert` | STATUS flags cleared, `CONFIG.ALRT` still set (ALRT stays low); call it again |
+| `enter_sleep` | `MODE.EnSleep` set, `CONFIG.SLEEP` not set; call it again |
+
+Every other method is a single transfer, or a read followed by one write that
+has not happened yet when the call is dropped. The raw escape hatches leave
+sequencing to the caller.
