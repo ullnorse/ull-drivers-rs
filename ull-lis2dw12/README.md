@@ -91,3 +91,19 @@ sensor.enable_wake_up_interrupt(&wake).await?;
   (set after reset).
 - `trigger_single_conversion` starts one on-demand conversion; wait
   `LowPowerMode::single_conversion_time_us` before reading.
+
+## Cancellation
+
+The bus methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. A dropped call does not stop work the sensor already
+started:
+
+| Method | Dropped after the first write |
+|---|---|
+| `soft_reset`, `init` | reset still runs; poll CTRL2 until SOFT_RESET reads 0 |
+| `trigger_single_conversion` | conversion finishes and SLP_MODE_1 clears itself; wait `single_conversion_time_us` or poll `Status::data_ready` |
+| `configure` | CTRL6 written, CTRL1 not; call `configure` again |
+| `enable_wake_up_interrupt` | setup partly applied, INT1 may hold a stale flag; call it again |
+
+The other methods are single transfers or a read followed by one write. The raw
+escape hatches leave sequencing to the caller.

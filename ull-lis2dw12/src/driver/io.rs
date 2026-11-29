@@ -34,6 +34,13 @@ where
     /// The datasheet gives no reset duration, only that the bit "goes to 0"
     /// (p. 44). All control registers return to their reset values. Returns
     /// [`Error::ResetTimeout`] after 10 polls.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the CTRL2 write, the reset still runs and the
+    /// control registers return to their reset values. The datasheet gives no reset
+    /// time, so poll CTRL2 until SOFT_RESET reads 0 (this method polls every
+    /// millisecond, up to 10 times) before the next command.
     pub async fn soft_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -50,6 +57,12 @@ where
     }
 
     /// Soft-resets the device and checks WHO_AM_I.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the reset, it behaves like
+    /// [`Self::soft_reset`]: poll CTRL2 until SOFT_RESET reads 0. Dropped after
+    /// that, nothing is left running; call `init` again.
     pub async fn init<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -60,6 +73,11 @@ where
 
     /// Writes CTRL6 (full scale, bandwidth, low noise) and then CTRL1 (ODR and
     /// mode), so the new range is in place before the data rate starts.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped between the two writes, CTRL6 holds the new range and
+    /// CTRL1 still holds the old ODR and mode. Call `configure` again.
     pub async fn configure(&mut self, config: &Config) -> Result<(), I2C::Error> {
         self.write_register(REG_CTRL6, config.ctrl6()).await?;
         self.write_register(REG_CTRL1, config.ctrl1()).await
@@ -92,6 +110,14 @@ where
     /// CTRL3.SLP_MODE_SEL and SLP_MODE_1. Data is ready after
     /// [`crate::LowPowerMode::single_conversion_time_us`]; SLP_MODE_1 clears
     /// itself (p. 45).
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the CTRL3 write, the conversion runs to the
+    /// end and SLP_MODE_1 clears itself. Wait
+    /// [`crate::LowPowerMode::single_conversion_time_us`] or poll
+    /// [`Status::data_ready`] before reading, and do not trigger another conversion
+    /// sooner.
     pub async fn trigger_single_conversion(&mut self) -> Result<(), I2C::Error> {
         let bits = CTRL3_SLP_MODE_SEL | CTRL3_SLP_MODE_1;
         self.update_register(REG_CTRL3, bits, bits).await
@@ -159,6 +185,13 @@ where
     ///
     /// Returns [`Error::InvalidConfig`] without touching the bus if the
     /// threshold is above 63 or the duration above 3.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. This is two writes and two read-modify-writes, then an
+    /// ALL_INT_SRC read. Dropped part way, the wake-up registers, the INT1 routing
+    /// and `INTERRUPTS_ENABLE` can be partly set, and a stale flag can hold INT1
+    /// asserted. Call it again; every step can be repeated.
     pub async fn enable_wake_up_interrupt(
         &mut self,
         config: &WakeUpConfig,
