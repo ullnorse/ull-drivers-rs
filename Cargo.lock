@@ -258,8 +258,10 @@ name = "ull-ssd1681"
 version = "0.1.0"
 dependencies = [
  "defmt",
+ "embassy-futures",
  "embedded-hal",
  "embedded-hal-async",
+ "embedded-hal-mock",
 ]
 
 [[package]]

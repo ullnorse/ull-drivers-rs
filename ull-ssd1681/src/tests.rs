@@ -1,224 +1,100 @@
 extern crate std;
 
 use super::*;
-use core::{
-    future::Future,
-    task::{Context, Poll, Waker},
-};
-use embedded_hal::digital::{InputPin, OutputPin};
+use embassy_futures::block_on;
 use embedded_hal_async::spi::{ErrorKind, ErrorType};
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::pin::pin;
-use std::rc::Rc;
+use embedded_hal_mock::eh1::{
+    MockError as PinError,
+    delay::{CheckedDelay, Transaction as DelayTx},
+    digital::{Mock as PinMock, State, Transaction as PinTx},
+    spi::{Mock as SpiMock, Transaction as SpiTx},
+};
 use std::vec;
 use std::vec::Vec;
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-enum Event {
-    Dc(bool),
-    Rst(bool),
-    Spi(Vec<u8>),
-    Busy(bool),
-    DelayMs(u32),
+/// Expected traffic of every mock, one list per peripheral.
+#[derive(Clone, Default)]
+struct Plan {
+    spi: Vec<SpiTx<u8>>,
+    dc: Vec<PinTx>,
+    rst: Vec<PinTx>,
+    busy: Vec<PinTx>,
+    delay: Vec<DelayTx>,
 }
 
-type Log = Rc<RefCell<Vec<Event>>>;
-
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-struct MockError;
-
-impl embedded_hal_async::spi::Error for MockError {
-    fn kind(&self) -> ErrorKind {
-        ErrorKind::Other
+fn join(parts: &[Plan]) -> Plan {
+    let mut all = Plan::default();
+    for part in parts {
+        all.spi.extend(part.spi.iter().cloned());
+        all.dc.extend(part.dc.iter().cloned());
+        all.rst.extend(part.rst.iter().cloned());
+        all.busy.extend(part.busy.iter().cloned());
+        all.delay.extend(part.delay.iter().cloned());
     }
+    all
 }
 
-impl embedded_hal::digital::Error for MockError {
-    fn kind(&self) -> embedded_hal::digital::ErrorKind {
-        embedded_hal::digital::ErrorKind::Other
-    }
-}
-
-struct MockSpi {
-    log: Log,
-    fail: bool,
-}
-
-impl ErrorType for MockSpi {
-    type Error = MockError;
-}
-
-impl embedded_hal_async::spi::SpiDevice for MockSpi {
-    async fn transaction(
-        &mut self,
-        operations: &mut [embedded_hal_async::spi::Operation<'_, u8>],
-    ) -> core::result::Result<(), MockError> {
-        if self.fail {
-            return Err(MockError);
-        }
-        for operation in operations {
-            if let embedded_hal_async::spi::Operation::Write(bytes) = operation {
-                self.log.borrow_mut().push(Event::Spi(bytes.to_vec()));
-            }
-        }
-        Ok(())
-    }
-}
-
-struct MockOutput {
-    log: Log,
-    is_dc: bool,
-    fail: bool,
-}
-
-impl embedded_hal::digital::ErrorType for MockOutput {
-    type Error = MockError;
-}
-
-impl MockOutput {
-    fn record(&mut self, level: bool) -> core::result::Result<(), MockError> {
-        if self.fail {
-            return Err(MockError);
-        }
-        let event = if self.is_dc {
-            Event::Dc(level)
-        } else {
-            Event::Rst(level)
-        };
-        self.log.borrow_mut().push(event);
-        Ok(())
-    }
-}
-
-impl OutputPin for MockOutput {
-    fn set_low(&mut self) -> core::result::Result<(), MockError> {
-        self.record(false)
-    }
-
-    fn set_high(&mut self) -> core::result::Result<(), MockError> {
-        self.record(true)
-    }
-}
-
-/// BUSY input: returns the scripted levels, then `default`.
-struct MockBusy {
-    log: Log,
-    script: VecDeque<bool>,
-    default: bool,
-}
-
-impl embedded_hal::digital::ErrorType for MockBusy {
-    type Error = MockError;
-}
-
-impl InputPin for MockBusy {
-    fn is_high(&mut self) -> core::result::Result<bool, MockError> {
-        let level = self.script.pop_front().unwrap_or(self.default);
-        self.log.borrow_mut().push(Event::Busy(level));
-        Ok(level)
-    }
-
-    fn is_low(&mut self) -> core::result::Result<bool, MockError> {
-        self.is_high().map(|level| !level)
-    }
-}
-
-struct MockDelay {
-    log: Log,
-}
-
-impl embedded_hal_async::delay::DelayNs for MockDelay {
-    async fn delay_ns(&mut self, ns: u32) {
-        self.log.borrow_mut().push(Event::DelayMs(ns / 1_000_000));
-    }
-
-    async fn delay_ms(&mut self, ms: u32) {
-        self.log.borrow_mut().push(Event::DelayMs(ms));
-    }
-}
-
-type TestDriver = Ssd1681<MockSpi, MockOutput, MockOutput, MockBusy, MockDelay>;
-
-#[derive(Default)]
-struct Failures {
-    spi: bool,
-    dc: bool,
-    rst: bool,
-}
-
-fn build(busy: &[bool], default: bool, failures: Failures, config: Config) -> (TestDriver, Log) {
-    let log: Log = Rc::default();
-    let driver = Ssd1681::with_config(
-        MockSpi {
-            log: log.clone(),
-            fail: failures.spi,
-        },
-        MockOutput {
-            log: log.clone(),
-            is_dc: true,
-            fail: failures.dc,
-        },
-        MockOutput {
-            log: log.clone(),
-            is_dc: false,
-            fail: failures.rst,
-        },
-        MockBusy {
-            log: log.clone(),
-            script: busy.iter().copied().collect(),
-            default,
-        },
-        MockDelay { log: log.clone() },
-        config,
-    );
-    (driver, log)
-}
-
-fn driver_with(busy: &[bool], default: bool) -> (TestDriver, Log) {
-    build(busy, default, Failures::default(), Config::default())
-}
-
-fn driver() -> (TestDriver, Log) {
-    driver_with(&[], false)
-}
-
-fn take(log: &Log) -> Vec<Event> {
-    core::mem::take(&mut *log.borrow_mut())
-}
-
-/// Events of one command: D/C low, command byte, then D/C high and data.
-fn cmd(command: u8, data: &[u8]) -> Vec<Event> {
-    let mut events = vec![Event::Dc(false), Event::Spi(vec![command])];
-    if !data.is_empty() {
-        events.push(Event::Dc(true));
-        events.push(Event::Spi(data.to_vec()));
-    }
-    events
-}
-
-fn idle() -> Vec<Event> {
-    vec![Event::Busy(false)]
-}
-
-fn join(parts: &[Vec<Event>]) -> Vec<Event> {
-    parts.iter().flatten().cloned().collect()
-}
-
-fn reset_events() -> Vec<Event> {
+fn spi_write(bytes: &[u8]) -> Vec<SpiTx<u8>> {
     vec![
-        Event::Rst(false),
-        Event::DelayMs(10),
-        Event::Rst(true),
-        Event::DelayMs(10),
+        SpiTx::transaction_start(),
+        SpiTx::write_vec(bytes.to_vec()),
+        SpiTx::transaction_end(),
     ]
 }
 
-fn reset_and_config() -> Vec<Event> {
+/// One command: D/C low and the command byte, then D/C high and the data if any.
+fn cmd(command: u8, data: &[u8]) -> Plan {
+    let mut plan = Plan {
+        spi: spi_write(&[command]),
+        dc: vec![PinTx::set(State::Low)],
+        ..Plan::default()
+    };
+    if !data.is_empty() {
+        plan.dc.push(PinTx::set(State::High));
+        plan.spi.extend(spi_write(data));
+    }
+    plan
+}
+
+fn idle() -> Plan {
+    Plan {
+        busy: vec![PinTx::get(State::Low)],
+        ..Plan::default()
+    }
+}
+
+fn delay_ms(ms: u32) -> Plan {
+    Plan {
+        delay: vec![DelayTx::delay_ms(ms)],
+        ..Plan::default()
+    }
+}
+
+/// BUSY stuck high for a whole `timeout_ms`: one poll per millisecond waited, plus the last.
+fn stuck(timeout_ms: u32) -> Plan {
+    Plan {
+        busy: vec![PinTx::get(State::High); timeout_ms as usize + 1],
+        delay: vec![DelayTx::delay_ms(1); timeout_ms as usize],
+        ..Plan::default()
+    }
+}
+
+fn reset_events() -> Plan {
+    join(&[
+        Plan {
+            rst: vec![PinTx::set(State::Low), PinTx::set(State::High)],
+            ..Plan::default()
+        },
+        delay_ms(10),
+        delay_ms(10),
+    ])
+}
+
+fn reset_and_config() -> Plan {
     join(&[
         reset_events(),
         cmd(0x12, &[]),
-        vec![Event::DelayMs(10)],
+        delay_ms(10),
         idle(),
         cmd(0x01, &[0xC7, 0x00, 0x00]),
         cmd(0x11, &[0x03]),
@@ -229,15 +105,15 @@ fn reset_and_config() -> Vec<Event> {
     ])
 }
 
-fn load_lut() -> Vec<Event> {
+fn load_lut() -> Plan {
     join(&[cmd(0x22, &[0xB1]), cmd(0x20, &[]), idle()])
 }
 
-fn auto_fill() -> Vec<Event> {
+fn auto_fill() -> Plan {
     join(&[cmd(0x47, &[0xF7]), idle(), cmd(0x46, &[0xF7]), idle()])
 }
 
-fn ram_write(command: u8, frame: &[u8]) -> Vec<Event> {
+fn ram_write(command: u8, frame: &[u8]) -> Plan {
     join(&[
         cmd(0x4E, &[0x00]),
         cmd(0x4F, &[0x00, 0x00]),
@@ -245,7 +121,7 @@ fn ram_write(command: u8, frame: &[u8]) -> Vec<Event> {
     ])
 }
 
-fn full_refresh_events() -> Vec<Event> {
+fn full_refresh_events() -> Plan {
     join(&[
         cmd(0x3C, &[0x05]),
         cmd(0x22, &[0xF7]),
@@ -254,7 +130,7 @@ fn full_refresh_events() -> Vec<Event> {
     ])
 }
 
-fn partial_refresh_events() -> Vec<Event> {
+fn partial_refresh_events() -> Plan {
     join(&[
         cmd(0x3C, &[0x80]),
         cmd(0x22, &[0xFF]),
@@ -268,6 +144,53 @@ fn test_frame() -> [u8; FRAME_LEN] {
     frame[0] = 0x7F;
     frame[FRAME_LEN - 1] = 0xFE;
     frame
+}
+
+type TestDriver = Ssd1681<SpiMock<u8>, PinMock, PinMock, PinMock, CheckedDelay>;
+
+fn build(plan: &Plan, config: Config) -> TestDriver {
+    Ssd1681::with_config(
+        SpiMock::new(&plan.spi),
+        PinMock::new(&plan.dc),
+        PinMock::new(&plan.rst),
+        PinMock::new(&plan.busy),
+        CheckedDelay::new(&plan.delay),
+        config,
+    )
+}
+
+fn driver(plan: &Plan) -> TestDriver {
+    build(plan, Config::default())
+}
+
+/// Checks that every mock saw exactly its planned traffic.
+fn finish(epd: TestDriver) {
+    let (mut spi, mut dc, mut rst, mut busy, mut delay) = epd.release();
+    spi.done();
+    dc.done();
+    rst.done();
+    busy.done();
+    delay.done();
+}
+
+/// A SPI device whose every transaction fails; embedded-hal-mock's SPI mock cannot inject errors.
+struct FailingSpi;
+
+impl ErrorType for FailingSpi {
+    type Error = ErrorKind;
+}
+
+impl embedded_hal_async::spi::SpiDevice for FailingSpi {
+    async fn transaction(
+        &mut self,
+        _operations: &mut [embedded_hal_async::spi::Operation<'_, u8>],
+    ) -> core::result::Result<(), ErrorKind> {
+        Err(ErrorKind::Other)
+    }
+}
+
+fn pin_error() -> PinError {
+    PinError::Io(std::io::ErrorKind::Other)
 }
 
 #[test]
@@ -295,200 +218,190 @@ fn deep_sleep_mode_codes() {
 #[test]
 fn init_sends_reset_config_fill_and_lut_load() {
     block_on(async {
-        let (mut epd, log) = driver();
+        let mut epd = driver(&join(&[reset_and_config(), auto_fill(), load_lut()]));
         epd.init().await.unwrap();
-        assert_eq!(
-            take(&log),
-            join(&[reset_and_config(), auto_fill(), load_lut()])
-        );
+        finish(epd);
     })
 }
 
 #[test]
 fn wake_skips_the_ram_fill() {
     block_on(async {
-        let (mut epd, log) = driver();
+        let mut epd = driver(&join(&[reset_and_config(), load_lut()]));
         epd.wake().await.unwrap();
-        assert_eq!(take(&log), join(&[reset_and_config(), load_lut()]));
+        finish(epd);
     })
 }
 
 #[test]
 fn clear_fills_both_rams_white_then_refreshes() {
     block_on(async {
-        let (mut epd, log) = driver();
+        let mut epd = driver(&join(&[auto_fill(), full_refresh_events()]));
         epd.clear().await.unwrap();
-        assert_eq!(take(&log), join(&[auto_fill(), full_refresh_events()]));
+        finish(epd);
     })
 }
 
 #[test]
 fn write_frame_targets_bw_ram_with_cursor_reset() {
     block_on(async {
-        let (mut epd, log) = driver();
         let frame = test_frame();
+        let mut epd = driver(&ram_write(0x24, &frame));
         epd.write_frame(&frame).await.unwrap();
-        assert_eq!(take(&log), ram_write(0x24, &frame));
+        finish(epd);
     })
 }
 
 #[test]
 fn write_previous_frame_targets_red_ram() {
     block_on(async {
-        let (mut epd, log) = driver();
         let frame = test_frame();
+        let mut epd = driver(&ram_write(0x26, &frame));
         epd.write_previous_frame(&frame).await.unwrap();
-        assert_eq!(take(&log), ram_write(0x26, &frame));
+        finish(epd);
     })
 }
 
 #[test]
 fn full_refresh_sequence() {
     block_on(async {
-        let (mut epd, log) = driver();
+        let mut epd = driver(&full_refresh_events());
         epd.full_refresh().await.unwrap();
-        assert_eq!(take(&log), full_refresh_events());
+        finish(epd);
     })
 }
 
 #[test]
 fn partial_refresh_sequence() {
     block_on(async {
-        let (mut epd, log) = driver();
+        let mut epd = driver(&partial_refresh_events());
         epd.partial_refresh().await.unwrap();
-        assert_eq!(take(&log), partial_refresh_events());
+        finish(epd);
     })
 }
 
 #[test]
 fn display_full_writes_both_rams_before_refresh() {
     block_on(async {
-        let (mut epd, log) = driver();
         let frame = test_frame();
+        let mut epd = driver(&join(&[
+            ram_write(0x24, &frame),
+            ram_write(0x26, &frame),
+            full_refresh_events(),
+        ]));
         epd.display_full(&frame).await.unwrap();
-        assert_eq!(
-            take(&log),
-            join(&[
-                ram_write(0x24, &frame),
-                ram_write(0x26, &frame),
-                full_refresh_events()
-            ])
-        );
+        finish(epd);
     })
 }
 
 #[test]
 fn display_partial_refreshes_then_updates_previous_ram() {
     block_on(async {
-        let (mut epd, log) = driver();
         let frame = test_frame();
+        let mut epd = driver(&join(&[
+            ram_write(0x24, &frame),
+            partial_refresh_events(),
+            ram_write(0x26, &frame),
+        ]));
         epd.display_partial(&frame).await.unwrap();
-        assert_eq!(
-            take(&log),
-            join(&[
-                ram_write(0x24, &frame),
-                partial_refresh_events(),
-                ram_write(0x26, &frame)
-            ])
-        );
+        finish(epd);
     })
 }
 
 #[test]
 fn deep_sleep_sends_mode_and_does_not_wait() {
     block_on(async {
-        let (mut epd, log) = driver_with(&[], true);
+        // BUSY stays high in deep sleep; the plan has no BUSY reads, so any poll would fail.
+        let mut epd = driver(&join(&[cmd(0x10, &[0x01]), cmd(0x10, &[0x03])]));
         epd.deep_sleep(DeepSleepMode::Mode1).await.unwrap();
-        assert_eq!(take(&log), cmd(0x10, &[0x01]));
         epd.deep_sleep(DeepSleepMode::Mode2).await.unwrap();
-        assert_eq!(take(&log), cmd(0x10, &[0x03]));
+        finish(epd);
     })
 }
 
 #[test]
 fn busy_wait_polls_until_low() {
     block_on(async {
-        let (mut epd, log) = driver_with(&[true, true, false], false);
+        let mut epd = driver(&Plan {
+            busy: vec![
+                PinTx::get(State::High),
+                PinTx::get(State::High),
+                PinTx::get(State::Low),
+            ],
+            delay: vec![DelayTx::delay_ms(1), DelayTx::delay_ms(1)],
+            ..Plan::default()
+        });
         epd.wait_until_idle(10).await.unwrap();
-        assert_eq!(
-            take(&log),
-            vec![
-                Event::Busy(true),
-                Event::DelayMs(1),
-                Event::Busy(true),
-                Event::DelayMs(1),
-                Event::Busy(false),
-            ]
-        );
+        finish(epd);
     })
 }
 
 #[test]
 fn busy_timeout_returns_error_after_the_limit() {
     block_on(async {
-        let (mut epd, log) = driver_with(&[], true);
+        // Four polls and three 1 ms waits for a 3 ms limit.
+        let mut epd = driver(&stuck(3));
         assert_eq!(epd.wait_until_idle(3).await, Err(Error::BusyTimeout));
-        let events = take(&log);
-        let polls = events
-            .iter()
-            .filter(|e| matches!(e, Event::Busy(_)))
-            .count();
-        let waits: u32 = events
-            .iter()
-            .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
-            .sum();
-        assert_eq!(polls, 4);
-        assert_eq!(waits, 3);
+        finish(epd);
     })
 }
 
 #[test]
 fn stuck_busy_fails_a_refresh_with_the_refresh_timeout() {
     block_on(async {
-        let (mut epd, log) = driver_with(&[], true);
+        let timeout = Config::default().full_refresh_timeout_ms;
+        let mut epd = driver(&join(&[
+            cmd(0x3C, &[0x05]),
+            cmd(0x22, &[0xF7]),
+            cmd(0x20, &[]),
+            stuck(timeout),
+        ]));
         assert_eq!(epd.full_refresh().await, Err(Error::BusyTimeout));
-        let waited: u32 = take(&log)
-            .iter()
-            .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
-            .sum();
-        assert_eq!(waited, Config::default().full_refresh_timeout_ms);
+        finish(epd);
     })
 }
 
 #[test]
 fn bus_error_is_reported() {
     block_on(async {
-        let failures = Failures {
-            spi: true,
-            ..Failures::default()
-        };
-        let (mut epd, _log) = build(&[], false, failures, Config::default());
+        let mut epd = Ssd1681::new(
+            FailingSpi,
+            PinMock::new(&[PinTx::set(State::Low)]),
+            PinMock::new(&[]),
+            PinMock::new(&[]),
+            CheckedDelay::new(&[]),
+        );
         assert_eq!(
             epd.write_command(0x12, &[]).await,
-            Err(Error::Bus(MockError))
+            Err(Error::Bus(ErrorKind::Other))
         );
+        let (_spi, mut dc, mut rst, mut busy, mut delay) = epd.release();
+        dc.done();
+        rst.done();
+        busy.done();
+        delay.done();
     })
 }
 
 #[test]
 fn pin_errors_name_the_pin() {
     block_on(async {
-        let failures = Failures {
-            dc: true,
-            ..Failures::default()
-        };
-        let (mut epd, _log) = build(&[], false, failures, Config::default());
+        let mut epd = driver(&Plan {
+            dc: vec![PinTx::set(State::Low).with_error(pin_error())],
+            ..Plan::default()
+        });
         assert_eq!(
             epd.write_command(0x12, &[]).await,
             Err(Error::Pin(Pin::DataCommand))
         );
+        finish(epd);
 
-        let failures = Failures {
-            rst: true,
-            ..Failures::default()
-        };
-        let (mut epd, _log) = build(&[], false, failures, Config::default());
+        let mut epd = driver(&Plan {
+            rst: vec![PinTx::set(State::Low).with_error(pin_error())],
+            ..Plan::default()
+        });
         assert_eq!(epd.hardware_reset().await, Err(Error::Pin(Pin::Reset)));
+        finish(epd);
     })
 }
 
@@ -500,14 +413,18 @@ fn custom_config_sets_timeouts() {
             full_refresh_timeout_ms: 7,
             partial_refresh_timeout_ms: 9,
         };
-        let (mut epd, log) = build(&[], true, Failures::default(), config);
+        let mut epd = build(
+            &join(&[
+                cmd(0x3C, &[0x80]),
+                cmd(0x22, &[0xFF]),
+                cmd(0x20, &[]),
+                stuck(9),
+            ]),
+            config,
+        );
         assert_eq!(epd.config(), config);
         assert_eq!(epd.partial_refresh().await, Err(Error::BusyTimeout));
-        let waited: u32 = take(&log)
-            .iter()
-            .map(|e| if let Event::DelayMs(ms) = e { *ms } else { 0 })
-            .sum();
-        assert_eq!(waited, 9);
+        finish(epd);
     })
 }
 
@@ -515,25 +432,22 @@ fn custom_config_sets_timeouts() {
 fn error_display_is_readable() {
     use std::string::ToString;
     assert_eq!(
-        Error::<MockError>::BusyTimeout.to_string(),
+        Error::<ErrorKind>::BusyTimeout.to_string(),
         "e-paper BUSY timeout"
     );
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut context = Context::from_waker(Waker::noop());
-    let mut future = pin!(future);
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-    }
 }
 
 #[test]
 fn partial_refresh_busy_timeout() {
     block_on(async {
-        let (mut epd, _log) = driver_with(&[], true);
+        let timeout = Config::default().partial_refresh_timeout_ms;
+        let mut epd = driver(&join(&[
+            cmd(0x3C, &[0x80]),
+            cmd(0x22, &[0xFF]),
+            cmd(0x20, &[]),
+            stuck(timeout),
+        ]));
         assert_eq!(epd.partial_refresh().await, Err(Error::BusyTimeout));
+        finish(epd);
     })
 }
