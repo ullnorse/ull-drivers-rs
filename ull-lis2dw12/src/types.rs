@@ -10,12 +10,12 @@ const ALTERNATE_ADDRESS: u8 = 0x18;
 /// WHO_AM_I value, section 8.3 (p. 42).
 pub(crate) const WHO_AM_I: u8 = 0x44;
 
-/// CTRL1 (0x20) layout, section 8.4 (p. 43): ODR[3:0] bits 7:4, MODE[1:0]
-/// bits 3:2, LP_MODE[1:0] bits 1:0.
+/// CTRL1 (0x20) layout, section 8.4 (p. 43): `ODR[3:0]` bits 7:4, MODE[1:0]
+/// bits 3:2, `LP_MODE[1:0]` bits 1:0.
 const CTRL1_ODR_SHIFT: u8 = 4;
 const CTRL1_MODE_SHIFT: u8 = 2;
 
-/// CTRL6 (0x25) layout, section 8.9 (p. 48): BW_FILT[1:0] bits 7:6, FS[1:0]
+/// CTRL6 (0x25) layout, section 8.9 (p. 48): `BW_FILT[1:0]` bits 7:6, FS[1:0]
 /// bits 5:4, FDS bit 3, LOW_NOISE bit 2, bits 1:0 must be 0.
 const CTRL6_BW_SHIFT: u8 = 6;
 const CTRL6_FS_SHIFT: u8 = 4;
@@ -26,9 +26,9 @@ const CTRL3_PP_OD: u8 = 1 << 5;
 const CTRL3_LIR: u8 = 1 << 4;
 const CTRL3_H_LACTIVE: u8 = 1 << 3;
 
-/// WAKE_UP_THS (0x34) WK_THS[5:0], section 8.24 (p. 54).
+/// WAKE_UP_THS (0x34) `WK_THS[5:0]`, section 8.24 (p. 54).
 const WAKE_THRESHOLD_MAX: u8 = 0x3F;
-/// WAKE_UP_DUR (0x35) WAKE_DUR[1:0] bits 6:5, section 8.25 (p. 55).
+/// WAKE_UP_DUR (0x35) `WAKE_DUR[1:0]` bits 6:5, section 8.25 (p. 55).
 const WAKE_DURATION_MAX: u8 = 0b11;
 const WAKE_DURATION_SHIFT: u8 = 5;
 
@@ -110,7 +110,7 @@ where
     }
 }
 
-/// Output data rate, CTRL1 ODR[3:0] (Table 30, p. 43).
+/// Output data rate, CTRL1 `ODR[3:0]` (Table 30, p. 43).
 ///
 /// Several codes mean different rates in High-Performance and Low-Power mode;
 /// see [`Self::millihertz`].
@@ -140,7 +140,7 @@ pub enum OutputDataRate {
 }
 
 impl OutputDataRate {
-    /// Decodes ODR[3:0]. Codes above 1001 are not defined in Table 30.
+    /// Decodes `ODR[3:0]`. Codes above 1001 are not defined in Table 30.
     #[must_use]
     pub const fn from_bits(bits: u8) -> Option<Self> {
         Some(match bits {
@@ -202,7 +202,7 @@ impl OutputDataRate {
     }
 }
 
-/// Operating mode, CTRL1 MODE[1:0] (Table 31, p. 43).
+/// Operating mode, CTRL1 `MODE[1:0]` (Table 31, p. 43).
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum OperatingMode {
@@ -214,7 +214,7 @@ pub enum OperatingMode {
     SingleConversion = 0b10,
 }
 
-/// Low-power mode, CTRL1 LP_MODE[1:0] (Table 32, p. 43).
+/// Low-power mode, CTRL1 `LP_MODE[1:0]` (Table 32, p. 43).
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum LowPowerMode {
@@ -272,7 +272,7 @@ impl Resolution {
     }
 }
 
-/// Full-scale selection, CTRL6 FS[1:0] (Table 45, p. 48).
+/// Full-scale selection, CTRL6 `FS[1:0]` (Table 45, p. 48).
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FullScale {
@@ -325,7 +325,7 @@ impl FullScale {
     }
 }
 
-/// Filter bandwidth, CTRL6 BW_FILT[1:0] (Table 44, p. 48).
+/// Filter bandwidth, CTRL6 `BW_FILT[1:0]` (Table 44, p. 48).
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BandwidthFilter {
@@ -683,9 +683,9 @@ impl InterruptPinConfig {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct WakeUpConfig {
-    /// WK_THS[5:0], 0 to 63. 1 LSB is 1/64 of the full scale (p. 54).
+    /// `WK_THS[5:0]`, 0 to 63. 1 LSB is 1/64 of the full scale (p. 54).
     pub threshold: u8,
-    /// WAKE_DUR[1:0], 0 to 3. 1 LSB is 1/ODR (p. 55).
+    /// `WAKE_DUR[1:0]`, 0 to 3. 1 LSB is 1/ODR (p. 55).
     pub duration: u8,
 }
 
