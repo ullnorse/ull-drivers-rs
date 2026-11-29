@@ -84,11 +84,14 @@ jobs:
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      # No --locked here: --no-dev-deps strips dev-dependencies from every
+      # manifest while it runs, so Cargo.lock looks stale to cargo. Versions
+      # still come from Cargo.lock; cargo-hack restores the manifests after.
       - name: Check ull-sht3x feature matrix
-        run: cargo hack check -p ull-sht3x --feature-powerset --locked --no-dev-deps
+        run: cargo hack check -p ull-sht3x --feature-powerset --no-dev-deps
 
       - name: Check ull-ssd1306 feature matrix
-        run: cargo hack check -p ull-ssd1306 --feature-powerset --locked --no-dev-deps
+        run: cargo hack check -p ull-ssd1306 --feature-powerset --no-dev-deps
 
       - name: Check ull-max30101 feature matrix
-        run: cargo hack check -p ull-max30101 --feature-powerset --locked --no-dev-deps
+        run: cargo hack check -p ull-max30101 --feature-powerset --no-dev-deps
