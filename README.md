@@ -1,7 +1,7 @@
 # ull-drivers-rs
 
 `no_std` Rust drivers for sensors and displays, one crate per chip, built on
-the `embedded-hal` 1.0 traits only. They run on any MCU with an
+the `embedded-hal` and `embedded-hal-async` 1.0 traits only. They run on any MCU with an
 `embedded-hal` implementation (ESP32, STM32, RP2040, nRF, …) and never depend
 on a concrete HAL.
 
@@ -21,8 +21,10 @@ for normal use, plus raw register access for experimenting with the device.
 | [`ull-ssd1306`](ull-ssd1306) | SSD1306 OLED, optional `embedded-graphics-core` | I2C |
 | [`ull-ssd1681`](ull-ssd1681) | SSD1681 e-paper (Good Display GDEY0154D67, 200×200) | SPI |
 
-Each crate has a blocking API, an `*_async` mirror behind the `async` feature,
-and optional `defmt` derives. Each crate's README covers its API and hardware
+Each crate is async only (`embedded-hal-async` 1.0) with optional `defmt`
+derives. Code with a blocking bus can wrap it in
+`embassy_embedded_hal::adapter::BlockingAsync` and call the driver through a
+`block_on` executor. Each crate's README covers its API and hardware
 notes.
 
 ## Where this fits
@@ -55,7 +57,7 @@ ull-drivers-rs/
 │   │   ├── lib.rs           docs and re-exports
 │   │   ├── types.rs         config, values, Address, Error
 │   │   ├── tests.rs         unit tests against a mock bus
-│   │   └── driver/          mod.rs (shared), blocking.rs, async.rs
+│   │   └── driver/          mod.rs (shared), io.rs (bus methods)
 │   ├── tests/public_api.rs
 │   ├── examples/
 │   └── README.md
@@ -72,7 +74,7 @@ The crates are not on crates.io. Use a git or path dependency:
 
 ```toml
 [dependencies]
-ull-max30101 = { git = "https://github.com/ullnorse/ull-drivers-rs", features = ["async"] }
+ull-max30101 = { git = "https://github.com/ullnorse/ull-drivers-rs", }
 ```
 
 ## Checks

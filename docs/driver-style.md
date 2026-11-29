@@ -22,8 +22,7 @@ ull-device/
 │   ├── tests.rs
 │   └── driver/
 │       ├── mod.rs
-│       ├── blocking.rs
-│       └── async.rs
+│       └── io.rs
 └── tests/
     └── public_api.rs
 ```
@@ -33,8 +32,7 @@ The standard layout is:
 - `lib.rs`: crate docs, module declarations, and public re-exports only.
 - `types.rs`: public value types, config types, address types, error types, and pure conversion helpers.
 - `driver/mod.rs`: main driver type, typestate markers, command constants, and private shared helpers.
-- `driver/blocking.rs`: blocking `embedded-hal` method implementations.
-- `driver/async.rs`: async method implementations behind the `async` feature.
+- `driver/io.rs`: the bus methods, using `embedded-hal-async` traits.
 - `src/tests.rs`: crate-internal behavior tests.
 - `tests/public_api.rs`: external public API smoke tests.
 - `examples/`: small hardware-oriented examples.
@@ -119,18 +117,24 @@ reset-pin error.
 Public errors implement `core::fmt::Display` and `core::error::Error`.
 `defmt::Format` derives are gated with `#[cfg_attr(feature = "defmt", derive(defmt::Format))]`.
 
-## Blocking And Async
+## Async Only
 
-Blocking APIs are the primary APIs. Async APIs mirror them with an `_async`
-suffix and live behind the `async` feature.
+Drivers are async only: bus methods use the `embedded-hal-async` traits and
+have plain names, with no `_async` suffix and no `async` feature.
 
 ```rust
-pub fn init(&mut self) -> Result<(), BUS::Error>;
-pub async fn init_async(&mut self) -> Result<(), BUS::Error>;
+pub async fn init(&mut self) -> Result<(), BUS::Error>;
 ```
 
-Async names stay boring and predictable. A separate async API shape is only used
-when the hardware behavior requires it.
+There is no blocking mirror. Code with a blocking bus wraps it in
+`embassy_embedded_hal::adapter::BlockingAsync` and runs the call with a
+`block_on` executor such as `embassy_futures::block_on`.
+
+Pin-only operations without an async trait (`OutputPin` for chip select, reset
+or data/command lines) keep the `embedded-hal` traits.
+
+Protocol logic (command encoding, CRC, parsing, unit conversion) stays in pure
+functions in `types.rs`, so most tests need no executor.
 
 ## Typestate
 
@@ -167,10 +171,9 @@ Every driver has a `tests/public_api.rs` smoke test that uses the crate as an
 external user would. It covers:
 
 - construction with default or alternate address
-- one normal blocking flow
+- one normal bus flow
 - `release()` returning the bus
 - one important typestate or raw escape hatch when present
-- one async smoke test when the `async` feature exists
 
 Examples are short and hardware-shaped. They show one complete task rather than
 exhaustive API demonstrations.
