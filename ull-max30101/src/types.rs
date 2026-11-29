@@ -37,7 +37,7 @@ const INT1_A_FULL: u8 = 1 << 7;
 const INT1_PPG_RDY: u8 = 1 << 6;
 const INT1_ALC_OVF: u8 = 1 << 5;
 const INT1_PWR_RDY: u8 = 1 << 0;
-const INT2_DIE_TEMP_RDY: u8 = 1 << 1;
+pub(crate) const INT2_DIE_TEMP_RDY: u8 = 1 << 1;
 
 /// Driver result type.
 pub type Result<T, E> = core::result::Result<T, Error<E>>;

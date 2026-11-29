@@ -4,16 +4,17 @@ use embedded_hal_async::{
 };
 
 use crate::types::{
-    Config, DieTemperature, Error, FifoRead, FifoStatus, InterruptEnable, InterruptStatus, Mode,
-    Result, Sample,
+    Config, DieTemperature, Error, FifoRead, FifoStatus, INT2_DIE_TEMP_RDY, InterruptEnable,
+    InterruptStatus, Mode, Result, Sample,
 };
 
 use super::{
     DIE_TEMP_EN, FIFO_CHUNK_LEN, MODE_RESET, MODE_SHUTDOWN, Max30101, REG_DIE_TEMP_CONFIG,
     REG_DIE_TEMP_INTEGER, REG_FIFO_CONFIG, REG_FIFO_DATA, REG_FIFO_WRITE_POINTER,
-    REG_INTERRUPT_ENABLE_1, REG_INTERRUPT_STATUS_1, REG_LED_PULSE_AMPLITUDE_1, REG_MODE_CONFIG,
-    REG_MULTI_LED_SLOTS_1_2, REG_PART_ID, REG_REVISION_ID, REG_SPO2_CONFIG, RESET_POLL_ATTEMPTS,
-    RESET_POLL_MS, TEMPERATURE_POLL_ATTEMPTS, TEMPERATURE_POLL_MS, decode_samples, fifo_read_count,
+    REG_INTERRUPT_ENABLE_1, REG_INTERRUPT_ENABLE_2, REG_INTERRUPT_STATUS_1, REG_INTERRUPT_STATUS_2,
+    REG_LED_PULSE_AMPLITUDE_1, REG_MODE_CONFIG, REG_MULTI_LED_SLOTS_1_2, REG_PART_ID,
+    REG_REVISION_ID, REG_SPO2_CONFIG, RESET_POLL_ATTEMPTS, RESET_POLL_MS,
+    TEMPERATURE_POLL_ATTEMPTS, TEMPERATURE_POLL_MS, decode_samples, fifo_read_count,
     samples_per_chunk, verify_part_id,
 };
 
@@ -165,11 +166,27 @@ where
     where
         D: DelayNs,
     {
+        let enable = self.read_register_async(REG_INTERRUPT_ENABLE_2).await?;
+        self.write_register_async(REG_INTERRUPT_ENABLE_2, enable | INT2_DIE_TEMP_RDY)
+            .await?;
+        let temperature = self.convert_die_temperature_async(delay).await;
+        self.write_register_async(REG_INTERRUPT_ENABLE_2, enable)
+            .await?;
+        temperature
+    }
+
+    async fn convert_die_temperature_async<D>(
+        &mut self,
+        delay: &mut D,
+    ) -> Result<DieTemperature, I2C::Error>
+    where
+        D: DelayNs,
+    {
         self.write_register_async(REG_DIE_TEMP_CONFIG, DIE_TEMP_EN)
             .await?;
         for _ in 0..TEMPERATURE_POLL_ATTEMPTS {
             delay.delay_ms(TEMPERATURE_POLL_MS).await;
-            if self.read_register_async(REG_DIE_TEMP_CONFIG).await? & DIE_TEMP_EN == 0 {
+            if self.read_register_async(REG_INTERRUPT_STATUS_2).await? & INT2_DIE_TEMP_RDY != 0 {
                 let mut data = [0u8; 2];
                 self.read_registers_async(REG_DIE_TEMP_INTEGER, &mut data)
                     .await?;

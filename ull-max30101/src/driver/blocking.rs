@@ -4,16 +4,17 @@ use embedded_hal::{
 };
 
 use crate::types::{
-    Config, DieTemperature, Error, FifoRead, FifoStatus, InterruptEnable, InterruptStatus, Mode,
-    Result, Sample,
+    Config, DieTemperature, Error, FifoRead, FifoStatus, INT2_DIE_TEMP_RDY, InterruptEnable,
+    InterruptStatus, Mode, Result, Sample,
 };
 
 use super::{
     DIE_TEMP_EN, FIFO_CHUNK_LEN, MODE_RESET, MODE_SHUTDOWN, Max30101, REG_DIE_TEMP_CONFIG,
     REG_DIE_TEMP_INTEGER, REG_FIFO_CONFIG, REG_FIFO_DATA, REG_FIFO_WRITE_POINTER,
-    REG_INTERRUPT_ENABLE_1, REG_INTERRUPT_STATUS_1, REG_LED_PULSE_AMPLITUDE_1, REG_MODE_CONFIG,
-    REG_MULTI_LED_SLOTS_1_2, REG_PART_ID, REG_REVISION_ID, REG_SPO2_CONFIG, RESET_POLL_ATTEMPTS,
-    RESET_POLL_MS, TEMPERATURE_POLL_ATTEMPTS, TEMPERATURE_POLL_MS, decode_samples, fifo_read_count,
+    REG_INTERRUPT_ENABLE_1, REG_INTERRUPT_ENABLE_2, REG_INTERRUPT_STATUS_1, REG_INTERRUPT_STATUS_2,
+    REG_LED_PULSE_AMPLITUDE_1, REG_MODE_CONFIG, REG_MULTI_LED_SLOTS_1_2, REG_PART_ID,
+    REG_REVISION_ID, REG_SPO2_CONFIG, RESET_POLL_ATTEMPTS, RESET_POLL_MS,
+    TEMPERATURE_POLL_ATTEMPTS, TEMPERATURE_POLL_MS, decode_samples, fifo_read_count,
     samples_per_chunk, verify_part_id,
 };
 
@@ -184,21 +185,40 @@ where
         })
     }
 
-    /// Measures the die temperature: sets TEMP_EN, polls it every 5 ms until
-    /// the device clears it at the end of the conversion (up to 100 ms;
-    /// typical 29 ms, p. 4), then reads TINT and TFRAC in one transfer.
+    /// Measures the die temperature.
     ///
-    /// Returns [`Error::TemperatureTimeout`] if TEMP_EN never clears.
-    /// Interrupt status is not read, so pending flags such as A_FULL
-    /// survive, but reading TFRAC clears DIE_TEMP_RDY (p. 13).
+    /// TEMP_EN reads back 0 straight after it is written (observed on
+    /// hardware), so completion is detected with DIE_TEMP_RDY instead. That
+    /// flag only sets while DIE_TEMP_RDY_EN is on, so this enables it, starts
+    /// the conversion, polls interrupt status 2 every 5 ms (up to 100 ms;
+    /// typical 29 ms, p. 4), reads TINT and TFRAC in one transfer, and then
+    /// restores interrupt enable 2 to its previous value.
+    ///
+    /// Only interrupt status 2 is read: each status register clears only its
+    /// own flags, so a pending A_FULL or PPG_RDY in status 1 survives.
+    ///
+    /// Returns [`Error::TemperatureTimeout`] if DIE_TEMP_RDY never sets.
     pub fn read_die_temperature<D>(&mut self, delay: &mut D) -> Result<DieTemperature, I2C::Error>
+    where
+        D: DelayNs,
+    {
+        let enable = self.read_register(REG_INTERRUPT_ENABLE_2)?;
+        self.write_register(REG_INTERRUPT_ENABLE_2, enable | INT2_DIE_TEMP_RDY)?;
+        let temperature = self.convert_die_temperature(delay);
+        self.write_register(REG_INTERRUPT_ENABLE_2, enable)?;
+        temperature
+    }
+
+    /// Starts a conversion and waits for DIE_TEMP_RDY; see
+    /// [`Self::read_die_temperature`].
+    fn convert_die_temperature<D>(&mut self, delay: &mut D) -> Result<DieTemperature, I2C::Error>
     where
         D: DelayNs,
     {
         self.write_register(REG_DIE_TEMP_CONFIG, DIE_TEMP_EN)?;
         for _ in 0..TEMPERATURE_POLL_ATTEMPTS {
             delay.delay_ms(TEMPERATURE_POLL_MS);
-            if self.read_register(REG_DIE_TEMP_CONFIG)? & DIE_TEMP_EN == 0 {
+            if self.read_register(REG_INTERRUPT_STATUS_2)? & INT2_DIE_TEMP_RDY != 0 {
                 let mut data = [0u8; 2];
                 self.read_registers(REG_DIE_TEMP_INTEGER, &mut data)?;
                 return Ok(DieTemperature::from_registers(data[0], data[1]));

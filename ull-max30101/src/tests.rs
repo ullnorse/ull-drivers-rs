@@ -861,40 +861,48 @@ fn clear_fifo_zeroes_all_three_pointers() {
 }
 
 #[test]
-fn die_temperature_polls_temp_en_until_it_clears() {
+fn die_temperature_waits_for_die_temp_rdy() {
     let mut driver = sensor([
-        Vec::from([0x01]),
-        Vec::from([0x00]),
-        Vec::from([0x19, 0x0A]),
+        Vec::from([0x80]),       // interrupt enable 2 before: unrelated bit kept
+        Vec::from([0x00]),       // status 2: not ready
+        Vec::from([0x02]),       // status 2: DIE_TEMP_RDY
+        Vec::from([0x19, 0x0A]), // TINT, TFRAC
     ]);
     let mut delay = MockDelay::default();
     let temperature = driver.read_die_temperature(&mut delay).unwrap();
     assert_eq!(temperature.integer(), 25);
     assert_eq!(temperature.fraction(), 10);
     assert_eq!(delay.delayed_ms, Vec::from([5, 5]));
-    // Interrupt status is never read, so pending flags survive.
+    // Only status 2 is read, so flags in status 1 (A_FULL, PPG_RDY) survive.
     assert_eq!(
         driver.release().events,
         [
+            Vec::from(read_events(0x03, 1)),
+            Vec::from([write_event(&[0x03, 0x82])]),
             Vec::from([write_event(&[0x21, 0x01])]),
-            Vec::from(read_events(0x21, 1)),
-            Vec::from(read_events(0x21, 1)),
+            Vec::from(read_events(0x01, 1)),
+            Vec::from(read_events(0x01, 1)),
             Vec::from(read_events(0x1F, 2)),
+            Vec::from([write_event(&[0x03, 0x80])]),
         ]
         .concat()
     );
 }
 
 #[test]
-fn die_temperature_times_out() {
-    // TEMP_EN never clears, e.g. in shutdown.
-    let mut driver = sensor((0..20).map(|_| Vec::from([0x01])));
+fn die_temperature_times_out_and_restores_the_enable() {
+    let mut driver =
+        sensor(core::iter::once(Vec::from([0x02])).chain((0..20).map(|_| Vec::from([0x00]))));
     let mut delay = MockDelay::default();
     assert_eq!(
         driver.read_die_temperature(&mut delay),
         Err(Error::TemperatureTimeout)
     );
     assert_eq!(delay.delayed_ms.len(), 20);
+    assert_eq!(
+        driver.release().writes().last(),
+        Some(&Vec::from([0x03, 0x02]))
+    );
 }
 
 #[test]
@@ -947,8 +955,9 @@ fn blocking_and_async_apis_produce_identical_bus_traffic() {
             pointers(10, 3, 0),            // read_fifo pointers: 10 waiting
             spo2_data(8),                  // first chunk: 8 samples
             spo2_data(2),                  // second chunk: 2 samples
-            Vec::from([0x01]),             // die temp: TEMP_EN still set
-            Vec::from([0x00]),             // die temp: done
+            Vec::from([0x02]),             // die temp: interrupt enable 2
+            Vec::from([0x00]),             // die temp: status 2 not ready
+            Vec::from([0x02]),             // die temp: DIE_TEMP_RDY
             Vec::from([0xFF, 0x08]),       // TINT, TFRAC
             Vec::from([0x12]),             // raw read
             Vec::from([0x01, 0x02, 0x03]), // raw burst read

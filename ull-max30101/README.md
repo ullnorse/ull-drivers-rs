@@ -91,10 +91,14 @@ ull-max30101 = { version = "0.1.0", features = ["async", "defmt"] }
   returns them once; keep the value. Reading FIFO_DATA also clears **all**
   flags, not only PPG_RDY (p. 14), so call `interrupt_status` before
   `read_fifo`.
-- `read_die_temperature` triggers a conversion (29 ms typical) and polls the
-  self-clearing TEMP_EN bit every 5 ms for up to 100 ms
-  (`Error::TemperatureTimeout`). It leaves the interrupt status alone, but
-  reading TFRAC clears DIE_TEMP_RDY.
+- `read_die_temperature` triggers a conversion (29 ms typical) and polls
+  DIE_TEMP_RDY in interrupt status 2 every 5 ms for up to 100 ms
+  (`Error::TemperatureTimeout`). On hardware, TEMP_EN reads back 0 right
+  after it is written, so it cannot signal completion, and DIE_TEMP_RDY only
+  sets while DIE_TEMP_RDY_EN is on. The driver turns that enable on for the
+  conversion and restores interrupt enable 2 afterwards. Each status
+  register clears only its own flags (checked on hardware), so a pending
+  A_FULL or PPG_RDY in status 1 is not lost.
 - LED current is about 0.2 mA per step, 51.0 mA typical at `0xFF` (Table 8),
   and varies strongly between parts. The green LED exists on the MAX30101
   only and is driven by both LED3_PA and LED4_PA (Table 9); the driver writes

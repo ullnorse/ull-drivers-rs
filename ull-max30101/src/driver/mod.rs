@@ -9,7 +9,9 @@ use crate::types::{
 
 // Register addresses, register map (pp. 11-12).
 const REG_INTERRUPT_STATUS_1: u8 = 0x00; // 0x01 (status 2) follows
+const REG_INTERRUPT_STATUS_2: u8 = 0x01;
 const REG_INTERRUPT_ENABLE_1: u8 = 0x02; // 0x03 (enable 2) follows
+const REG_INTERRUPT_ENABLE_2: u8 = 0x03;
 const REG_FIFO_WRITE_POINTER: u8 = 0x04; // 0x05 overflow counter, 0x06 read pointer follow
 const REG_FIFO_DATA: u8 = 0x07;
 const REG_FIFO_CONFIG: u8 = 0x08;
@@ -25,8 +27,8 @@ const REG_PART_ID: u8 = 0xFF;
 /// Mode config (0x09) SHDN bit 7 and RESET bit 6, p. 19.
 const MODE_SHUTDOWN: u8 = 1 << 7;
 const MODE_RESET: u8 = 1 << 6;
-/// Die temp config (0x21) TEMP_EN bit 0, p. 23. Self-clearing at the end of
-/// the conversion.
+/// Die temp config (0x21) TEMP_EN bit 0, p. 23. It reads back 0 straight
+/// after the write on real parts, so it cannot be polled for completion.
 const DIE_TEMP_EN: u8 = 1 << 0;
 
 /// The datasheet gives no reset duration, only that RESET "is cleared
@@ -36,8 +38,8 @@ const RESET_POLL_MS: u32 = 1;
 const RESET_POLL_ATTEMPTS: u32 = 10;
 
 /// Die temperature acquisition time is 29 ms typical (electrical
-/// characteristics, p. 4; no maximum is given). TEMP_EN is polled every 5 ms
-/// for up to 100 ms.
+/// characteristics, p. 4; no maximum is given). DIE_TEMP_RDY is polled every
+/// 5 ms for up to 100 ms.
 const TEMPERATURE_POLL_MS: u32 = 5;
 const TEMPERATURE_POLL_ATTEMPTS: u32 = 20;
 
