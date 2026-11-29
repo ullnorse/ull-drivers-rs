@@ -1,11 +1,11 @@
 # ull-ssd1306
 
-`no_std` Rust SSD1306 driver using `embedded-hal` 1.0, with optional
+`no_std` Rust SSD1306 driver using `embedded-hal-async` 1.0, with optional
 `embedded-graphics-core` support.
 
 The driver is built around three ideas:
 
-- take an `embedded-hal` I2C device directly
+- take an `embedded-hal-async` I2C device directly
 - buffered drawing is explicit and predictable
 - `embedded-graphics` integration is optional and never performs implicit bus I/O
 
@@ -15,7 +15,7 @@ The driver is built around three ideas:
 - typed I2C address selection
 - typed panel sizes with size-specific initialization defaults
 - size-aware `Page`, `DisplayLine`, `RowCount`, and `VerticalScrollArea` helpers
-- optional `embedded-hal-async` support
+- async API on `embedded-hal-async` I2C
 - optional hardware-reset initialization helper
 - raw command/data mode and buffered graphics mode
 - full-frame and partial flush using horizontal addressing mode
@@ -31,17 +31,17 @@ The driver is built around three ideas:
 ```rust,no_run
 use ull_ssd1306::{DisplaySize128x64, Rotation, Ssd1306};
 
-fn init_display<I2C>(i2c: I2C) -> Result<(), ull_ssd1306::Error<I2C::Error>>
+async fn init_display<I2C>(i2c: I2C) -> Result<(), ull_ssd1306::Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: embedded_hal_async::i2c::I2c,
 {
     let mut display = Ssd1306::new(i2c, DisplaySize128x64, Rotation::Rotate0)
         .into_buffered_graphics_mode();
 
-    display.init()?;
+    display.init().await?;
     display.clear();
     display.set_pixel(0, 0, true);
-    display.flush()?;
+    display.flush().await?;
     Ok(())
 }
 ```
@@ -59,20 +59,9 @@ Drawing only updates the local framebuffer. Call `flush()` to send pixels to
 the display. Use `flush_area()` to update only a page-aligned sub-region when
 you want to reduce I2C traffic.
 
-## Async
-
-Enable the `async` feature to use `embedded-hal-async` 1.0 traits.
-
-```toml
-ull-ssd1306 = { version = "0.1.0", features = ["async", "graphics"] }
-```
-
-Async methods mirror the blocking API with `_async` suffixes, for example
-`init_async()`, `flush_async()`, and `write_command_async()`.
-
 ## Design Notes
 
-- The public API takes `embedded-hal` I2C implementations directly and applies
+- The public API takes `embedded-hal-async` I2C implementations directly and applies
   SSD1306 command/data framing internally.
 - Each command list or RAM write is one I2C transaction: the control byte and
   the payload are adjacent write operations, so a full-frame flush is one

@@ -1,22 +1,22 @@
 #![allow(dead_code)]
 
-use embedded_hal::i2c::{I2c, SevenBitAddress};
+use embedded_hal_async::i2c::{I2c, SevenBitAddress};
 use ull_ssd1306::{BufferedGraphicsMode, DisplaySize128x64, Result, Rotation, Ssd1306};
 
 type BufferedDisplay<I2C> =
     Ssd1306<I2C, DisplaySize128x64, BufferedGraphicsMode<DisplaySize128x64>>;
 
-fn init_and_draw<I2C>(i2c: I2C) -> Result<BufferedDisplay<I2C>, I2C::Error>
+async fn init_and_draw<I2C>(i2c: I2C) -> Result<BufferedDisplay<I2C>, I2C::Error>
 where
     I2C: I2c<SevenBitAddress>,
 {
     let mut display =
         Ssd1306::new(i2c, DisplaySize128x64, Rotation::Rotate0).into_buffered_graphics_mode();
 
-    display.init()?;
+    display.init().await?;
     display.clear();
     draw_frame(&mut display);
-    display.flush()?;
+    display.flush().await?;
 
     Ok(display)
 }

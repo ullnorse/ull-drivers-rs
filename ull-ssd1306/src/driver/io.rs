@@ -1,6 +1,4 @@
-use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::OutputPin;
-use embedded_hal::i2c::{I2c, SevenBitAddress};
 
 use crate::size::DisplaySize;
 use crate::types::{
@@ -17,78 +15,81 @@ use super::{
 
 impl<DI, SIZE, MODE> Ssd1306<DI, SIZE, MODE, ScrollInactive>
 where
-    DI: I2c<SevenBitAddress>,
+    DI: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
     SIZE: DisplaySize,
 {
     /// Updates the display rotation.
-    pub fn set_rotation(&mut self, rotation: Rotation) -> Result<(), DI::Error> {
-        self.set_orientation(rotation.into())
+    pub async fn set_rotation(&mut self, rotation: Rotation) -> Result<(), DI::Error> {
+        self.set_orientation(rotation.into()).await
     }
 
     /// Updates the full display orientation.
-    pub fn set_orientation(&mut self, orientation: Orientation) -> Result<(), DI::Error> {
-        self.apply_orientation(orientation)?;
+    pub async fn set_orientation(&mut self, orientation: Orientation) -> Result<(), DI::Error> {
+        self.apply_orientation(orientation).await?;
         self.config.orientation = orientation;
         Ok(())
     }
 
     /// Updates only the segment remap configuration.
-    pub fn set_segment_remap(&mut self, segment_remap: SegmentRemap) -> Result<(), DI::Error> {
+    pub async fn set_segment_remap(
+        &mut self,
+        segment_remap: SegmentRemap,
+    ) -> Result<(), DI::Error> {
         let mut orientation = self.config.orientation;
         orientation.segment_remap = segment_remap;
-        self.set_orientation(orientation)
+        self.set_orientation(orientation).await
     }
 
     /// Updates only the COM scan direction.
-    pub fn set_com_scan_direction(
+    pub async fn set_com_scan_direction(
         &mut self,
         com_scan_direction: ComScanDirection,
     ) -> Result<(), DI::Error> {
         let mut orientation = self.config.orientation;
         orientation.com_scan_direction = com_scan_direction;
-        self.set_orientation(orientation)
+        self.set_orientation(orientation).await
     }
 
     /// Initializes the controller using panel geometry defaults and the SSD1306
     /// datasheet/app-note default contrast (`0x7F`).
-    pub fn init(&mut self) -> Result<(), DI::Error> {
+    pub async fn init(&mut self) -> Result<(), DI::Error> {
         let config = Config {
             orientation: self.config.orientation,
             ..Config::default()
         };
-        self.init_with_config(config)
+        self.init_with_config(config).await
     }
 
     /// Pulses the hardware reset pin, waits the datasheet minimum delay, then
     /// initializes using panel geometry defaults and contrast `0x7F`.
-    pub fn init_with_reset<RST, DELAY>(
+    pub async fn init_with_reset<RST, DELAY>(
         &mut self,
         reset: &mut RST,
         delay: &mut DELAY,
     ) -> core::result::Result<(), InitError<DI::Error, RST::Error>>
     where
         RST: OutputPin,
-        DELAY: DelayNs,
+        DELAY: embedded_hal_async::delay::DelayNs,
     {
         let config = Config {
             orientation: self.config.orientation,
             ..Config::default()
         };
-        self.init_with_config_and_reset(config, reset, delay)
+        self.init_with_config_and_reset(config, reset, delay).await
     }
 
     /// Initializes the controller with an explicit configuration.
-    pub fn init_with_config(&mut self, config: Config) -> Result<(), DI::Error> {
-        self.send_commands(&init_prefix::<SIZE>(config))?;
-        self.apply_orientation(config.orientation)?;
-        self.send_commands(&init_suffix::<SIZE>(config))?;
+    pub async fn init_with_config(&mut self, config: Config) -> Result<(), DI::Error> {
+        self.send_commands(&init_prefix::<SIZE>(config)).await?;
+        self.apply_orientation(config.orientation).await?;
+        self.send_commands(&init_suffix::<SIZE>(config)).await?;
         self.config = config;
         Ok(())
     }
 
     /// Pulses the hardware reset pin, waits the datasheet minimum delay, then
     /// initializes the controller with an explicit configuration.
-    pub fn init_with_config_and_reset<RST, DELAY>(
+    pub async fn init_with_config_and_reset<RST, DELAY>(
         &mut self,
         config: Config,
         reset: &mut RST,
@@ -96,53 +97,55 @@ where
     ) -> core::result::Result<(), InitError<DI::Error, RST::Error>>
     where
         RST: OutputPin,
-        DELAY: DelayNs,
+        DELAY: embedded_hal_async::delay::DelayNs,
     {
         reset.set_low().map_err(InitError::ResetPin)?;
-        delay.delay_us(3);
+        delay.delay_us(3).await;
         reset.set_high().map_err(InitError::ResetPin)?;
-        delay.delay_us(3);
-        self.init_with_config(config).map_err(map_init_error)
+        delay.delay_us(3).await;
+        self.init_with_config(config).await.map_err(map_init_error)
     }
 
     /// Configures a hardware horizontal scroll operation.
-    pub fn configure_horizontal_scroll(
+    pub async fn configure_horizontal_scroll(
         &mut self,
         direction: ScrollDirection,
         pages: PageRange<SIZE>,
         interval: ScrollFrameInterval,
     ) -> Result<(), DI::Error> {
-        self.send_command(0x2E)?;
+        self.send_command(0x2E).await?;
         self.send_commands(&horizontal_scroll_setup(direction, pages, interval))
+            .await
     }
 
     /// Programs the vertical scroll area used by continuous diagonal scrolling.
-    pub fn set_vertical_scroll_area(
+    pub async fn set_vertical_scroll_area(
         &mut self,
         area: VerticalScrollArea<SIZE>,
     ) -> Result<(), DI::Error> {
-        self.send_command(0x2E)?;
-        self.set_vertical_scroll_area_inner(area)
+        self.send_command(0x2E).await?;
+        self.set_vertical_scroll_area_inner(area).await
     }
 
     /// Configures a hardware diagonal scroll operation, including the vertical scroll area.
-    pub fn configure_diagonal_scroll(
+    pub async fn configure_diagonal_scroll(
         &mut self,
         direction: ScrollDirection,
         pages: PageRange<SIZE>,
         interval: ScrollFrameInterval,
         scroll: DiagonalScroll<SIZE>,
     ) -> Result<(), DI::Error> {
-        self.send_command(0x2E)?;
-        self.set_vertical_scroll_area_inner(scroll.area())?;
+        self.send_command(0x2E).await?;
+        self.set_vertical_scroll_area_inner(scroll.area()).await?;
         self.send_commands(&diagonal_scroll_setup(direction, pages, interval, scroll))
+            .await
     }
 
     /// Activates the previously configured hardware scroll operation.
-    pub fn start_scroll(
+    pub async fn start_scroll(
         mut self,
     ) -> DriverStateChangeResult<DI, SIZE, MODE, ScrollInactive, ScrollActive, DI::Error> {
-        if let Err(error) = self.send_command(0x2F) {
+        if let Err(error) = self.send_command(0x2F).await {
             return Err(StateChangeError::new(self, error));
         }
 
@@ -152,40 +155,40 @@ where
 
 impl<DI, SIZE> Ssd1306<DI, SIZE, RawMode, ScrollInactive>
 where
-    DI: I2c<SevenBitAddress>,
+    DI: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
     SIZE: DisplaySize,
 {
     /// Sends a single raw SSD1306 command byte.
-    pub fn write_command(&mut self, command: u8) -> Result<(), DI::Error> {
-        self.send_commands(&[command])
+    pub async fn write_command(&mut self, command: u8) -> Result<(), DI::Error> {
+        self.send_commands(&[command]).await
     }
 
     /// Sends one or more raw SSD1306 command bytes.
-    pub fn write_commands(&mut self, commands: &[u8]) -> Result<(), DI::Error> {
-        self.send_commands(commands)
+    pub async fn write_commands(&mut self, commands: &[u8]) -> Result<(), DI::Error> {
+        self.send_commands(commands).await
     }
 
     /// Sends raw display RAM bytes using the current controller addressing mode.
-    pub fn write_data(&mut self, data: &[u8]) -> Result<(), DI::Error> {
-        self.send_data(data)
+    pub async fn write_data(&mut self, data: &[u8]) -> Result<(), DI::Error> {
+        self.send_data(data).await
     }
 }
 
 impl<DI, SIZE, SCROLL> Ssd1306<DI, SIZE, BufferedGraphicsMode<SIZE>, SCROLL>
 where
-    DI: I2c<SevenBitAddress>,
+    DI: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
     SIZE: DisplaySize,
 {
-    fn flush_buffer_area(&mut self, area: DrawArea) -> Result<(), DI::Error> {
-        self.set_horizontal_addressing_mode()?;
-        self.set_draw_area(area)?;
+    async fn flush_buffer_area(&mut self, area: DrawArea) -> Result<(), DI::Error> {
+        self.set_horizontal_addressing_mode().await?;
+        self.set_draw_area(area).await?;
 
         let address = self.address;
         let i2c = &mut self.i2c;
         let buffer = self.mode.buffer.as_ref();
 
         if let Some(range) = area.contiguous_range::<SIZE>() {
-            return send_frame(i2c, address, CONTROL_DATA, &buffer[range]);
+            return send_frame(i2c, address, CONTROL_DATA, &buffer[range]).await;
         }
 
         let page_width = usize::from(SIZE::WIDTH);
@@ -198,7 +201,8 @@ where
                 address,
                 CONTROL_DATA,
                 &buffer[page_offset + start_column..page_offset + end_column],
-            )?;
+            )
+            .await?;
         }
 
         Ok(())
@@ -207,34 +211,40 @@ where
 
 impl<DI, SIZE> Ssd1306<DI, SIZE, BufferedGraphicsMode<SIZE>, ScrollInactive>
 where
-    DI: I2c<SevenBitAddress>,
+    DI: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
     SIZE: DisplaySize,
 {
     /// Uploads the full framebuffer to display RAM.
-    pub fn flush(&mut self) -> Result<(), DI::Error> {
-        self.flush_buffer_area(DrawArea::full::<SIZE>())
+    pub async fn flush(&mut self) -> Result<(), DI::Error> {
+        self.flush_buffer_area(DrawArea::full::<SIZE>()).await
     }
 
     /// Uploads a framebuffer sub-area to display RAM.
     ///
     /// SSD1306 RAM is page-oriented, so the vertical range is rounded out to the
     /// affected 8-pixel pages.
-    pub fn flush_area(&mut self, x: u32, y: u32, width: u32, height: u32) -> Result<(), DI::Error> {
+    pub async fn flush_area(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), DI::Error> {
         let Some(area) = DrawArea::clipped::<SIZE>(x, y, width, height) else {
             return Ok(());
         };
 
-        self.flush_buffer_area(area)
+        self.flush_buffer_area(area).await
     }
 }
 
 impl<DI, SIZE> Ssd1306<DI, SIZE, BufferedGraphicsMode<SIZE>, ScrollRestoreRequired>
 where
-    DI: I2c<SevenBitAddress>,
+    DI: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
     SIZE: DisplaySize,
 {
     /// Rewrites the framebuffer after stopping hardware scroll, then returns to the inactive state.
-    pub fn restore_display(
+    pub async fn restore_display(
         mut self,
     ) -> DriverStateChangeResult<
         DI,
@@ -244,7 +254,7 @@ where
         ScrollInactive,
         DI::Error,
     > {
-        if let Err(error) = self.flush_buffer_area(DrawArea::full::<SIZE>()) {
+        if let Err(error) = self.flush_buffer_area(DrawArea::full::<SIZE>()).await {
             return Err(StateChangeError::new(self, error));
         }
 
@@ -254,15 +264,15 @@ where
 
 impl<DI, SIZE, MODE> Ssd1306<DI, SIZE, MODE, ScrollActive>
 where
-    DI: I2c<SevenBitAddress>,
+    DI: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
     SIZE: DisplaySize,
 {
     /// Deactivates hardware scrolling and enters a state that requires a RAM rewrite.
-    pub fn stop_scroll(
+    pub async fn stop_scroll(
         mut self,
     ) -> DriverStateChangeResult<DI, SIZE, MODE, ScrollActive, ScrollRestoreRequired, DI::Error>
     {
-        if let Err(error) = self.send_command(0x2E) {
+        if let Err(error) = self.send_command(0x2E).await {
             return Err(StateChangeError::new(self, error));
         }
 
@@ -272,74 +282,82 @@ where
 
 impl<DI, SIZE, MODE, SCROLL> Ssd1306<DI, SIZE, MODE, SCROLL>
 where
-    DI: I2c<SevenBitAddress>,
+    DI: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
     SIZE: DisplaySize,
 {
     /// Enables or disables display output.
-    pub fn set_display_on(&mut self, on: bool) -> Result<(), DI::Error> {
-        self.send_command(if on { 0xAF } else { 0xAE })
+    pub async fn set_display_on(&mut self, on: bool) -> Result<(), DI::Error> {
+        self.send_command(if on { 0xAF } else { 0xAE }).await
     }
 
     /// Enables or disables the entire display output, ignoring GDDRAM while enabled.
-    pub fn set_entire_display_on(&mut self, enabled: bool) -> Result<(), DI::Error> {
-        self.send_command(if enabled { 0xA5 } else { 0xA4 })
+    pub async fn set_entire_display_on(&mut self, enabled: bool) -> Result<(), DI::Error> {
+        self.send_command(if enabled { 0xA5 } else { 0xA4 }).await
     }
 
     /// Enables or disables display inversion.
-    pub fn set_invert(&mut self, inverted: bool) -> Result<(), DI::Error> {
-        self.send_command(if inverted { 0xA7 } else { 0xA6 })
+    pub async fn set_invert(&mut self, inverted: bool) -> Result<(), DI::Error> {
+        self.send_command(if inverted { 0xA7 } else { 0xA6 }).await
     }
 
     /// Sets display contrast.
-    pub fn set_contrast(&mut self, contrast: u8) -> Result<(), DI::Error> {
-        self.send_commands(&[0x81, contrast])
+    pub async fn set_contrast(&mut self, contrast: u8) -> Result<(), DI::Error> {
+        self.send_commands(&[0x81, contrast]).await
     }
 
     /// Sets the display start line within the configured panel line range (`40h..=7Fh`).
-    pub fn set_display_start_line(&mut self, line: DisplayLine<SIZE>) -> Result<(), DI::Error> {
-        self.send_command(0x40 | line.as_u8())
+    pub async fn set_display_start_line(
+        &mut self,
+        line: DisplayLine<SIZE>,
+    ) -> Result<(), DI::Error> {
+        self.send_command(0x40 | line.as_u8()).await
     }
 
     /// Sets the vertical display offset (`D3h`).
-    pub fn set_display_offset(&mut self, offset: DisplayOffset) -> Result<(), DI::Error> {
-        self.send_commands(&[0xD3, offset.as_u8()])
+    pub async fn set_display_offset(&mut self, offset: DisplayOffset) -> Result<(), DI::Error> {
+        self.send_commands(&[0xD3, offset.as_u8()]).await
     }
 
-    fn send_command(&mut self, command: u8) -> Result<(), DI::Error> {
-        self.send_commands(&[command])
+    async fn send_command(&mut self, command: u8) -> Result<(), DI::Error> {
+        self.send_commands(&[command]).await
     }
 
-    fn send_commands(&mut self, commands: &[u8]) -> Result<(), DI::Error> {
-        send_frame(&mut self.i2c, self.address, CONTROL_COMMAND, commands)
+    async fn send_commands(&mut self, commands: &[u8]) -> Result<(), DI::Error> {
+        send_frame(&mut self.i2c, self.address, CONTROL_COMMAND, commands).await
     }
 
-    fn send_data(&mut self, data: &[u8]) -> Result<(), DI::Error> {
-        send_frame(&mut self.i2c, self.address, CONTROL_DATA, data)
+    async fn send_data(&mut self, data: &[u8]) -> Result<(), DI::Error> {
+        send_frame(&mut self.i2c, self.address, CONTROL_DATA, data).await
     }
 
-    fn apply_orientation(&mut self, orientation: Orientation) -> Result<(), DI::Error> {
-        self.send_commands(&orientation_commands(orientation))
+    async fn apply_orientation(&mut self, orientation: Orientation) -> Result<(), DI::Error> {
+        self.send_commands(&orientation_commands(orientation)).await
     }
 
-    fn set_horizontal_addressing_mode(&mut self) -> Result<(), DI::Error> {
-        self.send_commands(&[0x20, 0x00])
+    async fn set_horizontal_addressing_mode(&mut self) -> Result<(), DI::Error> {
+        self.send_commands(&[0x20, 0x00]).await
     }
 
-    fn set_draw_area(&mut self, area: DrawArea) -> Result<(), DI::Error> {
-        self.send_commands(&area.commands())
+    async fn set_draw_area(&mut self, area: DrawArea) -> Result<(), DI::Error> {
+        self.send_commands(&area.commands()).await
     }
 
-    fn set_vertical_scroll_area_inner(
+    async fn set_vertical_scroll_area_inner(
         &mut self,
         area: VerticalScrollArea<SIZE>,
     ) -> Result<(), DI::Error> {
-        self.send_commands(&vertical_scroll_area_setup(area))
+        self.send_commands(&vertical_scroll_area_setup(area)).await
     }
 }
 
-fn send_frame<I2C>(i2c: &mut I2C, address: u8, control: u8, bytes: &[u8]) -> Result<(), I2C::Error>
+async fn send_frame<I2C>(
+    i2c: &mut I2C,
+    address: u8,
+    control: u8,
+    bytes: &[u8],
+) -> Result<(), I2C::Error>
 where
-    I2C: I2c<SevenBitAddress>,
+    I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
     if bytes.is_empty() {
         return Ok(());
@@ -350,9 +368,10 @@ where
     i2c.transaction(
         address,
         &mut [
-            embedded_hal::i2c::Operation::Write(&[control]),
-            embedded_hal::i2c::Operation::Write(bytes),
+            embedded_hal_async::i2c::Operation::Write(&[control]),
+            embedded_hal_async::i2c::Operation::Write(bytes),
         ],
     )
+    .await
     .map_err(Error::Bus)
 }
