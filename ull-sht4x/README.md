@@ -1,7 +1,7 @@
 # ull-sht4x
 
 `no_std` Rust driver for Sensirion SHT4x (SHT40) humidity and temperature
-sensors using `embedded-hal` 1.0 I2C traits.
+sensors using `embedded-hal-async` 1.0 I2C traits.
 
 Written against the SHT4x datasheet, version 2 (July 2021). The default address
 is `0x44` (SHT40-AD1B); use `Address::ALTERNATE` for `0x45` (SHT40-BD1B).
@@ -14,25 +14,25 @@ is `0x44` (SHT40-AD1B); use `Address::ALTERNATE` for `0x45` (SHT40-BD1B).
   hundredths of %RH)
 - Serial number and soft reset
 - Heater commands as a raw escape hatch only
-- `no_std`, optional `async` and `defmt`
+- `no_std`, async, optional `defmt`
 
 ## Usage
 
 ```rust,no_run
-use embedded_hal::delay::DelayNs;
+use embedded_hal_async::{delay::DelayNs, i2c::I2c};
 use ull_sht4x::{FixedPointMeasurement, Repeatability, Sht4x};
 
-fn read<I2C, D>(
+async fn read<I2C, D>(
     i2c: I2C,
     delay: &mut D,
 ) -> Result<FixedPointMeasurement, ull_sht4x::Error<I2C::Error>>
 where
-    I2C: embedded_hal::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
     let mut sensor = Sht4x::new(i2c);
-    sensor.soft_reset(delay)?;
-    let raw = sensor.measure_raw(delay, Repeatability::High)?;
+    sensor.soft_reset(delay).await?;
+    let raw = sensor.measure_raw(delay, Repeatability::High).await?;
     Ok(raw.to_fixed_point())
 }
 ```
@@ -40,10 +40,9 @@ where
 ## Optional Features
 
 ```toml
-ull-sht4x = { version = "0.1.0", features = ["async", "defmt"] }
+ull-sht4x = { version = "0.1.0", features = ["defmt"] }
 ```
 
-- `async`: `*_async` methods using `embedded-hal-async` 1.0.
 - `defmt`: derives `defmt::Format` for public data and error types.
 
 ## Timing And Hardware Notes

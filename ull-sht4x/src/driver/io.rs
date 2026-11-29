@@ -9,8 +9,8 @@ impl<I2C> Sht4x<I2C>
 where
     I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
-    /// Async version of [`Self::measure`].
-    pub async fn measure_async<D>(
+    /// Runs one measurement and returns `f32` units.
+    pub async fn measure<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
@@ -18,13 +18,14 @@ where
     where
         D: embedded_hal_async::delay::DelayNs,
     {
-        self.measure_raw_async(delay, repeatability)
+        self.measure_raw(delay, repeatability)
             .await
             .map(RawMeasurement::to_measurement)
     }
 
-    /// Async version of [`Self::measure_raw`].
-    pub async fn measure_raw_async<D>(
+    /// Runs one measurement and returns raw ticks. Use
+    /// [`RawMeasurement::to_fixed_point`] for integer-only conversion.
+    pub async fn measure_raw<D>(
         &mut self,
         delay: &mut D,
         repeatability: Repeatability,
@@ -32,14 +33,14 @@ where
     where
         D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command_async(repeatability.command()).await?;
+        self.write_command(repeatability.command()).await?;
         delay.delay_ms(repeatability.delay_ms()).await;
-        self.read_measurement_async().await
+        self.read_measurement().await
     }
 
-    /// Async version of [`Self::serial_number`].
-    pub async fn serial_number_async(&mut self) -> Result<u32, I2C::Error> {
-        self.write_command_async(CMD_READ_SERIAL).await?;
+    /// Reads the 32-bit serial number (two CRC-checked words).
+    pub async fn serial_number(&mut self) -> Result<u32, I2C::Error> {
+        self.write_command(CMD_READ_SERIAL).await?;
         let mut data = [0u8; 6];
         self.i2c
             .read(self.address, &mut data)
@@ -48,18 +49,22 @@ where
         parse_serial_number(data)
     }
 
-    /// Async version of [`Self::soft_reset`].
-    pub async fn soft_reset_async<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
+    /// Soft reset, then waits the 1 ms soft reset time.
+    pub async fn soft_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command_async(CMD_SOFT_RESET).await?;
+        self.write_command(CMD_SOFT_RESET).await?;
         delay.delay_ms(SOFT_RESET_DELAY_MS).await;
         Ok(())
     }
 
-    /// Async version of [`Self::measure_with_heater_raw`].
-    pub async fn measure_with_heater_raw_async<D>(
+    /// Raw escape hatch: runs a heater command and returns the high-precision
+    /// measurement taken just before the heater switches off.
+    ///
+    /// The heater is rated for a duty cycle below 5 % and sensor
+    /// specifications are not valid while it runs (section 4.8, p. 11).
+    pub async fn measure_with_heater_raw<D>(
         &mut self,
         delay: &mut D,
         power: HeaterPower,
@@ -68,22 +73,22 @@ where
     where
         D: embedded_hal_async::delay::DelayNs,
     {
-        self.write_command_async(heater_command(power, duration))
-            .await?;
+        self.write_command(heater_command(power, duration)).await?;
         delay.delay_ms(duration.delay_ms()).await;
-        self.read_measurement_async().await
+        self.read_measurement().await
     }
 
-    /// Async version of [`Self::write_command`].
-    pub async fn write_command_async(&mut self, command: u8) -> Result<(), I2C::Error> {
+    /// Raw escape hatch: writes one command byte.
+    pub async fn write_command(&mut self, command: u8) -> Result<(), I2C::Error> {
         self.i2c
             .write(self.address, &[command])
             .await
             .map_err(crate::Error::Bus)
     }
 
-    /// Async version of [`Self::read_response_raw`].
-    pub async fn read_response_raw_async(&mut self) -> Result<[u8; 6], I2C::Error> {
+    /// Raw escape hatch: reads six bytes (two data words with CRC) without
+    /// CRC checking.
+    pub async fn read_response_raw(&mut self) -> Result<[u8; 6], I2C::Error> {
         let mut data = [0u8; 6];
         self.i2c
             .read(self.address, &mut data)
@@ -92,8 +97,8 @@ where
         Ok(data)
     }
 
-    async fn read_measurement_async(&mut self) -> Result<RawMeasurement, I2C::Error> {
-        let data = self.read_response_raw_async().await?;
+    async fn read_measurement(&mut self) -> Result<RawMeasurement, I2C::Error> {
+        let data = self.read_response_raw().await?;
         parse_raw_measurement(data)
     }
 }

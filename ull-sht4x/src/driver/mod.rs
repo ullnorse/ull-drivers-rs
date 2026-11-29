@@ -1,7 +1,4 @@
-mod blocking;
-
-#[cfg(feature = "async")]
-mod r#async;
+mod io;
 
 use crate::types::Address;
 
@@ -13,7 +10,7 @@ const CMD_SOFT_RESET: u8 = 0x94;
 /// Soft reset time, Table 4 (p. 8): 1 ms max.
 const SOFT_RESET_DELAY_MS: u32 = 1;
 
-/// Sensirion SHT4x (SHT40) embedded-hal 1.0 I2C driver.
+/// Sensirion SHT4x (SHT40) embedded-hal-async 1.0 I2C driver.
 ///
 /// Every read is CRC-checked. Measurements are single-shot: the driver writes
 /// the command, waits the datasheet conversion time, then reads six bytes.
