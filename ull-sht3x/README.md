@@ -94,3 +94,22 @@ necessarily a wiring fault.
 `general_call_reset` writes the I2C general-call reset sequence to address
 `0x00`. Any compatible device on the same bus segment may reset, not only this
 sensor.
+
+## Cancellation
+
+The bus methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. A dropped call does not stop work the sensor already
+started:
+
+| Method | Dropped after the command write |
+|---|---|
+| `measure`, `measure_raw`, `measure_temperature`, `measure_temperature_millicelsius`, `measure_temperature_raw` | conversion finishes, result lost; wait `Repeatability::delay_ms` |
+| `measure_with_clock_stretching`, `measure_raw_with_clock_stretching`, `measure_temperature_raw_with_clock_stretching` | conversion finishes, result lost; wait `Repeatability::delay_ms` |
+| `start_periodic_and_wait`, `start_art_and_wait` | sensor is in periodic or ART mode, driver is gone; new driver, `soft_reset`, wait 2 ms |
+| `stop_periodic` | sensor still returns to single-shot mode; wait 1 ms |
+| `soft_reset`, `general_call_reset` | reset still runs; wait 2 ms |
+| `set_heater_and_wait`, `clear_status_and_wait` | command still takes effect; wait 1 ms |
+
+`start_periodic`, `start_art`, `set_heater`, `clear_status`, `status`, `fetch`
+and `fetch_raw` are plain transfers. The raw escape hatches leave sequencing to
+the caller.

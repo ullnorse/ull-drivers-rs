@@ -15,6 +15,12 @@ where
     I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
     /// Triggers one measurement without clock stretching and waits for it.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. Wait [`Repeatability::delay_ms`] before the
+    /// next command.
     pub async fn measure<D>(
         &mut self,
         delay: &mut D,
@@ -29,6 +35,12 @@ where
     }
 
     /// Triggers one measurement without clock stretching and waits for it.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. Wait [`Repeatability::delay_ms`] before the
+    /// next command.
     pub async fn measure_raw<D>(
         &mut self,
         delay: &mut D,
@@ -46,6 +58,12 @@ where
     /// The read transfer requests only the first three bytes
     /// `(temperature MSB, temperature LSB, CRC)`, aborting before humidity to
     /// reduce I2C bus traffic.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. Wait [`Repeatability::delay_ms`] before the
+    /// next command.
     pub async fn measure_temperature<D>(
         &mut self,
         delay: &mut D,
@@ -62,6 +80,12 @@ where
     /// Triggers one measurement and reads only temperature in millidegrees Celsius.
     ///
     /// This is an integer-only alternative to [`Self::measure_temperature`].
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. Wait [`Repeatability::delay_ms`] before the
+    /// next command.
     pub async fn measure_temperature_millicelsius<D>(
         &mut self,
         delay: &mut D,
@@ -76,6 +100,12 @@ where
     }
 
     /// Triggers one measurement and reads only the raw temperature word.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. Wait [`Repeatability::delay_ms`] before the
+    /// next command.
     pub async fn measure_temperature_raw<D>(
         &mut self,
         delay: &mut D,
@@ -91,6 +121,12 @@ where
     /// Triggers one measurement with clock stretching enabled.
     ///
     /// The I2C implementation must support clock stretching. ESP HAL I2C does.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. The crate has no datasheet figure for this
+    /// case, so wait [`Repeatability::delay_ms`] before the next command.
     pub async fn measure_with_clock_stretching(
         &mut self,
         repeatability: Repeatability,
@@ -101,6 +137,12 @@ where
     }
 
     /// Triggers one raw measurement with clock stretching enabled.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. The crate has no datasheet figure for this
+    /// case, so wait [`Repeatability::delay_ms`] before the next command.
     pub async fn measure_raw_with_clock_stretching(
         &mut self,
         repeatability: Repeatability,
@@ -111,6 +153,12 @@ where
     }
 
     /// Triggers one clock-stretched measurement and reads only the temperature word.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost. The crate has no datasheet figure for this
+    /// case, so wait [`Repeatability::delay_ms`] before the next command.
     pub async fn measure_temperature_raw_with_clock_stretching(
         &mut self,
         repeatability: Repeatability,
@@ -134,6 +182,13 @@ where
     }
 
     /// Starts periodic acquisition, waits for the required command gap, and returns the periodic-mode driver.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the sensor is already in
+    /// periodic (or ART) acquisition but the driver, which this method consumes,
+    /// is gone. Create a new driver, reset the sensor with [`Self::soft_reset`]
+    /// (waits 2 ms) and only then send other commands.
     pub async fn start_periodic_and_wait<D>(
         mut self,
         delay: &mut D,
@@ -158,6 +213,13 @@ where
     }
 
     /// Starts ART mode, waits for the required command gap, and returns the ART-mode driver.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the sensor is already in
+    /// periodic (or ART) acquisition but the driver, which this method consumes,
+    /// is gone. Create a new driver, reset the sensor with [`Self::soft_reset`]
+    /// (waits 2 ms) and only then send other commands.
     pub async fn start_art_and_wait<D>(
         mut self,
         delay: &mut D,
@@ -172,6 +234,11 @@ where
     /// Performs a device-specific soft reset.
     ///
     /// The SHT3x-DIS soft reset time has a 1.5 ms maximum, so this waits 2 ms.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the wait, the reset still runs; wait 2 ms
+    /// before the next command.
     pub async fn soft_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -187,6 +254,11 @@ where
     /// responds to the general-call reset sequence. The reset is functionally
     /// identical to the dedicated reset pin, so this waits 2 ms to cover the
     /// worst-case power-up time.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the wait, the reset still runs on every
+    /// device that answers the general call; wait 2 ms before the next command.
     pub async fn general_call_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -208,6 +280,11 @@ where
     }
 
     /// Enables or disables the internal heater and waits for the required command gap.
+    ///
+    /// # Cancellation
+    ///
+    /// Dropped during the wait, the command still takes effect; wait 1 ms before the
+    /// next command.
     pub async fn set_heater_and_wait<D>(
         &mut self,
         delay: &mut D,
@@ -241,6 +318,11 @@ where
     }
 
     /// Clears status register flags and waits for the required command gap.
+    ///
+    /// # Cancellation
+    ///
+    /// Dropped during the wait, the command still takes effect; wait 1 ms before the
+    /// next command.
     pub async fn clear_status_and_wait<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -274,6 +356,12 @@ where
     /// Stops periodic or ART acquisition and returns the single-shot driver.
     ///
     /// The break command returns the sensor to single-shot mode in 1 ms.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the break command write, the sensor still
+    /// returns to single-shot mode, but the driver is gone. Wait 1 ms, then create a
+    /// new driver; the sensor is in single-shot mode.
     pub async fn stop_periodic<D>(
         self,
         delay: &mut D,
@@ -310,6 +398,12 @@ where
     /// Stops periodic or ART acquisition and returns the single-shot driver.
     ///
     /// The break command returns the sensor to single-shot mode in 1 ms.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the break command write, the sensor still
+    /// returns to single-shot mode, but the driver is gone. Wait 1 ms, then create a
+    /// new driver; the sensor is in single-shot mode.
     pub async fn stop_periodic<D>(
         self,
         delay: &mut D,
