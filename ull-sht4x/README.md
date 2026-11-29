@@ -58,3 +58,19 @@ ull-sht4x = { version = "0.1.0", features = ["defmt"] }
 - The heater is rated for a duty cycle below 5 % and draws up to about 75 mA at
   200 mW. `measure_with_heater_raw` waits for the pulse plus a high-precision
   measurement (about 0.12 s or 1.11 s) and does not limit how often you call it.
+
+## Cancellation
+
+The bus methods are async, so a caller can drop one partway, for example in a
+`select` with a timeout. A dropped call does not stop work the sensor already
+started:
+
+| Method | Dropped after the command write |
+|---|---|
+| `measure`, `measure_raw` | conversion finishes, result lost; wait `Repeatability::delay_ms` |
+| `measure_with_heater_raw` | heater pulse and measurement finish, result lost; wait `HeaterDuration::delay_ms` |
+| `soft_reset` | reset still runs; wait 1 ms |
+
+`serial_number` starts no conversion. The raw escape hatches leave sequencing
+to the caller.
+

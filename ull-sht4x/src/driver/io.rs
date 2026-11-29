@@ -10,6 +10,12 @@ where
     I2C: embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>,
 {
     /// Runs one measurement and returns `f32` units.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost; the sensor NACKs reads until it is done.
+    /// Wait [`Repeatability::delay_ms`] before the next command.
     pub async fn measure<D>(
         &mut self,
         delay: &mut D,
@@ -25,6 +31,12 @@ where
 
     /// Runs one measurement and returns raw ticks. Use
     /// [`RawMeasurement::to_fixed_point`] for integer-only conversion.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the conversion keeps
+    /// running and its result is lost; the sensor NACKs reads until it is done.
+    /// Wait [`Repeatability::delay_ms`] before the next command.
     pub async fn measure_raw<D>(
         &mut self,
         delay: &mut D,
@@ -50,6 +62,11 @@ where
     }
 
     /// Soft reset, then waits the 1 ms soft reset time.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped during the wait, the reset still runs; wait
+    /// 1 ms before the next command.
     pub async fn soft_reset<D>(&mut self, delay: &mut D) -> Result<(), I2C::Error>
     where
         D: embedded_hal_async::delay::DelayNs,
@@ -64,6 +81,13 @@ where
     ///
     /// The heater is rated for a duty cycle below 5 % and sensor
     /// specifications are not valid while it runs (section 4.8, p. 11).
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe. Dropped after the command write, the heater pulse and
+    /// the measurement still run to the end and the heater then switches off;
+    /// the result is lost. Wait [`HeaterDuration::delay_ms`] before the next
+    /// command, and count the pulse toward the 5 % duty cycle.
     pub async fn measure_with_heater_raw<D>(
         &mut self,
         delay: &mut D,
