@@ -13,6 +13,7 @@ for normal use, plus raw register access for experimenting with the device.
 | Crate | Device | Bus |
 |---|---|---|
 | [`ull-bmp580`](ull-bmp580) | Bosch BMP580 pressure and temperature sensor | I2C |
+| [`ull-gc9a01`](ull-gc9a01) | GalaxyCore GC9A01 round TFT (1.28", 240×240), optional `embedded-graphics-core` | SPI |
 | [`ull-lis2dw12`](ull-lis2dw12) | ST LIS2DW12 accelerometer | I2C |
 | [`ull-max17048`](ull-max17048) | Maxim MAX17048 single-cell fuel gauge | I2C |
 | [`ull-max30101`](ull-max30101) | Maxim MAX30101 pulse oximeter and heart-rate sensor | I2C |

@@ -95,6 +95,9 @@ jobs:
       - name: Check ull-sht3x feature matrix
         run: cargo hack check -p ull-sht3x --feature-powerset --no-dev-deps
 
+      - name: Check ull-gc9a01 feature matrix
+        run: cargo hack check -p ull-gc9a01 --feature-powerset --no-dev-deps
+
       - name: Check ull-ssd1306 feature matrix
         run: cargo hack check -p ull-ssd1306 --feature-powerset --no-dev-deps
 
