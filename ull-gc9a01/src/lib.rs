@@ -11,3 +11,6 @@ pub use crate::types::{
     Area, ColorOrder, Config, Error, FRAME_LEN, HEIGHT, NoBacklight, Orientation, PIXEL_COUNT, Pin,
     Result, WIDTH, is_visible, madctl, rgb565, visible_span,
 };
+
+#[cfg(test)]
+mod tests;
