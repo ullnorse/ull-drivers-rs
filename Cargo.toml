@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "ull-bmp580",
+    "ull-gc9a01",
     "ull-lis2dw12",
     "ull-max17048",
     "ull-max30101",

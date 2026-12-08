@@ -192,6 +192,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ull-gc9a01"
+version = "0.1.0"
+dependencies = [
+ "defmt",
+ "embedded-graphics-core",
+ "embedded-hal",
+ "embedded-hal-async",
+]
+
+[[package]]
 name = "ull-lis2dw12"
 version = "0.1.0"
 dependencies = [
