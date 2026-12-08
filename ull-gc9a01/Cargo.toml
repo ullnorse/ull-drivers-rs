@@ -25,3 +25,8 @@ graphics = ["dep:embedded-graphics-core"]
 [dev-dependencies]
 embedded-hal-mock = { version = "0.11.1", default-features = false, features = ["eh1", "embedded-hal-async"] }
 embassy-futures = "0.1.2"
+embedded-graphics = "0.8.1"
+
+[[example]]
+name = "clock_face"
+required-features = ["graphics"]
