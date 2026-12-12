@@ -55,7 +55,7 @@ fn config_encoding() {
     assert_eq!(config.odr_register(PowerMode::Normal), 0xDD);
     assert_eq!(config.odr_register(PowerMode::Forced), 0xDE);
     assert_eq!(config.odr_register(PowerMode::Continuous), 0xDF);
-    // set_iir_p bits 2:0, set_iir_t bits 5:3.
+    // set_iir_t bits 2:0, set_iir_p bits 5:3.
     assert_eq!(config.iir_register(), 0x1B);
 
     let temperature_only = Config {
@@ -106,8 +106,8 @@ fn interrupt_reset_config_is_0x35() {
     );
     assert_eq!(config.to_register(false), Some(0x35));
     assert_eq!(config.to_register(true), Some(0x3D));
-    assert_eq!(InterruptConfig::from_register(0x35), (config, false));
-    assert_eq!(InterruptConfig::from_register(0x3D), (config, true));
+    assert_eq!(InterruptConfig::from_register(0x35), Some((config, false)));
+    assert_eq!(InterruptConfig::from_register(0x3D), Some((config, true)));
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn interrupt_config_encoding() {
     };
     // drive 3 | int_en | int_pol, no int_od, no int_mode.
     assert_eq!(pushpull.to_register(true), Some(0x3A));
-    assert_eq!(InterruptConfig::from_register(0x3A), (pushpull, true));
+    assert_eq!(InterruptConfig::from_register(0x3A), Some((pushpull, true)));
 
     // The drive MSB is only allowed with open drain.
     let strong_open_drain = InterruptConfig {
@@ -144,6 +144,17 @@ fn interrupt_config_encoding() {
         .to_register(true),
         None
     );
+
+    for raw in 0..=u8::MAX {
+        let open_drain = raw & 0x04 != 0;
+        let drive = raw >> 4;
+        if !open_drain && drive > 7 {
+            assert_eq!(InterruptConfig::from_register(raw), None);
+        } else {
+            let (decoded, enabled) = InterruptConfig::from_register(raw).unwrap();
+            assert_eq!(decoded.to_register(enabled), Some(raw));
+        }
+    }
 }
 
 #[test]
@@ -253,24 +264,27 @@ fn soft_reset_writes_cmd_and_waits() {
 }
 
 #[test]
-fn soft_reset_tolerates_the_missing_ack() {
-    let mut sensor = Bmp580::new(I2cMock::new(&[write_reg(0x7E, 0xB6).with_error(NACK)]));
-    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(2)]);
-    assert_eq!(block_on(sensor.soft_reset(&mut delay)), Ok(()));
-    sensor.release().done();
-    delay.done();
+fn soft_reset_tolerates_data_or_unknown_nack_but_rejects_address_nack() {
+    for source in [NoAcknowledgeSource::Data, NoAcknowledgeSource::Unknown] {
+        let err = ErrorKind::NoAcknowledge(source);
+        let mut sensor = Bmp580::new(I2cMock::new(&[write_reg(0x7E, 0xB6).with_error(err)]));
+        let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(2)]);
+        assert_eq!(block_on(sensor.soft_reset(&mut delay)), Ok(()));
+        sensor.release().done();
+        delay.done();
+    }
 
-    // Any other bus error is reported and the driver does not wait.
-    let mut sensor = Bmp580::new(I2cMock::new(&[
-        write_reg(0x7E, 0xB6).with_error(ErrorKind::Other)
-    ]));
-    let mut delay = CheckedDelay::new(&[]);
-    assert_eq!(
-        block_on(sensor.soft_reset(&mut delay)),
-        Err(Error::Bus(ErrorKind::Other))
-    );
-    sensor.release().done();
-    delay.done();
+    // Address NACK (unwired chip) and other bus errors fail without waiting.
+    for err in [NACK, ErrorKind::Other] {
+        let mut sensor = Bmp580::new(I2cMock::new(&[write_reg(0x7E, 0xB6).with_error(err)]));
+        let mut delay = CheckedDelay::new(&[]);
+        assert_eq!(
+            block_on(sensor.soft_reset(&mut delay)),
+            Err(Error::Bus(err))
+        );
+        sensor.release().done();
+        delay.done();
+    }
 }
 
 #[test]
@@ -364,6 +378,8 @@ fn set_standby_waits_for_transition() {
 fn configure_from_standby_writes_iir_osr_odr_in_order() {
     let mut sensor = Bmp580::new(I2cMock::new(&[
         read_regs(0x37, &[0x70]),
+        read_regs(0x30, &[0x03]),
+        write_reg(0x30, 0x03),
         write_reg(0x31, 0x00),
         write_reg(0x36, 0x50),
         write_reg(0x37, 0x70),
@@ -380,10 +396,11 @@ fn configure_from_standby_writes_iir_osr_odr_in_order() {
 #[test]
 fn configure_leaves_other_modes_via_standby_first() {
     let mut sensor = Bmp580::new(I2cMock::new(&[
-        // power_mode, then set_standby's read-modify-write of ODR_CONFIG.
-        read_regs(0x37, &[0x71]),
+        // Single ODR_CONFIG read, followed by standby write and DSP_CONFIG RMW.
         read_regs(0x37, &[0x71]),
         write_reg(0x37, 0x70),
+        read_regs(0x30, &[0x03]),
+        write_reg(0x30, 0x2B),
         write_reg(0x31, 0x12),
         write_reg(0x36, 0x50),
         write_reg(0x37, 0x5C),
@@ -396,6 +413,40 @@ fn configure_leaves_other_modes_via_standby_first() {
     };
 
     block_on(sensor.configure(&mut delay, &config)).unwrap();
+
+    sensor.release().done();
+    delay.done();
+}
+
+#[test]
+fn configure_dsp_config_rmw_toggles_iir_routing_and_preserves_other_bits() {
+    let mut sensor = Bmp580::new(I2cMock::new(&[
+        // Non-Bypass: sets bits 3 & 5 (0x28), preserving bits 7,6,4,2,1,0 (0xD7 -> 0xFF).
+        read_regs(0x37, &[0x70]),
+        read_regs(0x30, &[0xD7]),
+        write_reg(0x30, 0xFF),
+        write_reg(0x31, 0x09),
+        write_reg(0x36, 0x50),
+        write_reg(0x37, 0x70),
+        // Bypass: clears bits 3 & 5 (0x28), preserving bits 7,6,4,2,1,0 (0xFF -> 0xD7).
+        read_regs(0x37, &[0x70]),
+        read_regs(0x30, &[0xFF]),
+        write_reg(0x30, 0xD7),
+        write_reg(0x31, 0x00),
+        write_reg(0x36, 0x50),
+        write_reg(0x37, 0x70),
+    ]));
+    let mut delay = CheckedDelay::new(&[]);
+
+    block_on(sensor.configure(
+        &mut delay,
+        &Config {
+            iir: IirFilter::Coeff1,
+            ..Config::default()
+        },
+    ))
+    .unwrap();
+    block_on(sensor.configure(&mut delay, &Config::default())).unwrap();
 
     sensor.release().done();
     delay.done();
@@ -522,6 +573,7 @@ fn invalid_interrupt_config_writes_nothing() {
 fn interrupt_config_and_status_accessors() {
     let mut sensor = Bmp580::new(I2cMock::new(&[
         read_regs(0x14, &[0x35]),
+        read_regs(0x14, &[0x80]),
         read_regs(0x27, &[0x11]),
         write_reg(0x14, 0x35),
         write_reg(0x15, 0x00),
@@ -530,6 +582,10 @@ fn interrupt_config_and_status_accessors() {
     assert_eq!(
         block_on(sensor.interrupt_config()).unwrap(),
         (InterruptConfig::RESET, false)
+    );
+    assert_eq!(
+        block_on(sensor.interrupt_config()),
+        Err(Error::InvalidConfig)
     );
     let status = block_on(sensor.interrupt_status()).unwrap();
     assert!(status.data_ready() && status.por());

@@ -27,6 +27,8 @@ fn forced_measurement_flow_on_default_address() {
         read_regs(0x46, 0x27, &[0x10]),
         // configure from standby.
         read_regs(0x46, 0x37, &[0x70]),
+        read_regs(0x46, 0x30, &[0x03]),
+        write_reg(0x46, 0x30, 0x03),
         write_reg(0x46, 0x31, 0x00),
         write_reg(0x46, 0x36, 0x50),
         write_reg(0x46, 0x37, 0x70),
@@ -114,8 +116,10 @@ fn normal_mode_with_odr_and_raw_registers() {
         ..Config::default()
     };
     let mut sensor = Bmp580::new(I2cMock::new(&[
-        // configure from standby: IIR, OSR (press_en | 4 << 3), ODR 10 Hz.
+        // configure from standby: DSP_CONFIG, IIR, OSR (press_en | 4 << 3), ODR 10 Hz.
         read_regs(0x46, 0x37, &[0x70]),
+        read_regs(0x46, 0x30, &[0x03]),
+        write_reg(0x46, 0x30, 0x03),
         write_reg(0x46, 0x31, 0x00),
         write_reg(0x46, 0x36, 0x60),
         write_reg(0x46, 0x37, 0x5C),
@@ -130,20 +134,4 @@ fn normal_mode_with_odr_and_raw_registers() {
     block_on(sensor.set_power_mode(PowerMode::Normal)).unwrap();
     block_on(sensor.write_register(0x34, 0x32)).unwrap();
     sensor.release().done();
-}
-
-#[test]
-fn smoke() {
-    let mut sensor = Bmp580::new(I2cMock::new(&[
-        read_regs(0x46, 0x36, &[0x50, 0x70]),
-        write_reg(0x46, 0x37, 0x72),
-        read_regs(0x46, 0x1D, &[0; 6]),
-    ]));
-    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(9)]);
-
-    let raw = block_on(sensor.measure_forced(&mut delay)).unwrap();
-
-    assert_eq!(raw.temperature_millicelsius(), 0);
-    sensor.release().done();
-    delay.done();
 }

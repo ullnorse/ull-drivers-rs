@@ -49,7 +49,7 @@ const STATUS_NVM_ERR: u8 = 1 << 2;
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 /// BMP580 I2C address selection.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Address(u8);
 
@@ -84,8 +84,9 @@ impl Default for Address {
 }
 
 /// Driver errors.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Error<BusError> {
     /// Bus error from the HAL.
     Bus(BusError),
@@ -124,7 +125,7 @@ where
 }
 
 /// Oversampling ratio, OSR_CONFIG osr_t / osr_p (p. 63).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Oversampling {
     /// 1x (register value 0).
@@ -191,7 +192,7 @@ impl Oversampling {
 }
 
 /// Power mode, ODR_CONFIG pwr_mode (p. 63-64).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PowerMode {
     /// No measurement ongoing. Configuration registers are writable.
@@ -217,7 +218,7 @@ impl PowerMode {
 }
 
 /// Output data rate, ODR_CONFIG odr (p. 64).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum OutputDataRate {
     /// 240.000 Hz (register value 0x00).
@@ -374,7 +375,7 @@ impl OutputDataRate {
 }
 
 /// IIR filter coefficient for pressure and temperature, DSP_IIR (p. 61, 21).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum IirFilter {
     /// Filter bypassed (register value 0).
@@ -400,7 +401,7 @@ pub enum IirFilter {
 /// `Config::default()` measures temperature and pressure with 1x / 4x
 /// oversampling (the datasheet's "standard resolution" row), 1 Hz ODR, IIR
 /// bypassed and deep standby allowed.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Temperature oversampling.
@@ -463,7 +464,7 @@ impl Config {
 }
 
 /// INT pin trigger style, INT_CONFIG.int_mode (p. 52).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum InterruptMode {
     /// A pulse of about 105 us on each new event.
@@ -474,7 +475,7 @@ pub enum InterruptMode {
 }
 
 /// INT pin polarity, INT_CONFIG.int_pol (p. 52).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum InterruptPolarity {
     /// Asserted low. This is the reset setting.
@@ -484,7 +485,7 @@ pub enum InterruptPolarity {
 }
 
 /// INT pin output stage, INT_CONFIG.int_od (p. 53).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum InterruptOutput {
     /// Open drain, needs a pull-up. This is the reset setting.
@@ -498,7 +499,7 @@ pub enum InterruptOutput {
 /// `InterruptConfig::default()` equals the reset configuration: latched, active
 /// low, open drain, drive strength 3. Nothing here changes unless you set it,
 /// so the pin stays open drain / active low unless you ask for push-pull.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InterruptConfig {
     /// Pulsed or latched.
@@ -507,8 +508,9 @@ pub struct InterruptConfig {
     pub polarity: InterruptPolarity,
     /// Open drain or push-pull.
     pub output: InterruptOutput,
-    /// Raw `pad_int_drv` field (0..=15). The datasheet says its MSB should only
-    /// be set in open-drain configuration, so 8..=15 is rejected with push-pull.
+    /// Raw `pad_int_drv` field (`0..=15` in [`InterruptOutput::OpenDrain`],
+    /// `0..=7` in [`InterruptOutput::PushPull`]). Per section 7.5 (p. 53), the
+    /// MSB of `pad_int_drv` may only be set in open-drain configuration.
     pub drive_strength: u8,
 }
 
@@ -521,7 +523,10 @@ impl InterruptConfig {
         drive_strength: 3,
     };
 
-    /// Encodes INT_CONFIG. Returns `None` for an invalid drive strength.
+    /// Encodes `INT_CONFIG`.
+    ///
+    /// Returns `None` if `drive_strength > 15`, or if `drive_strength > 7` when
+    /// `output` is [`InterruptOutput::PushPull`].
     #[must_use]
     pub const fn to_register(&self, enabled: bool) -> Option<u8> {
         if self.drive_strength > 0x0F
@@ -545,10 +550,22 @@ impl InterruptConfig {
         Some(value)
     }
 
-    /// Decodes INT_CONFIG into the configuration and the enable bit.
+    /// Decodes `INT_CONFIG` into the configuration and the enable bit.
+    ///
+    /// Returns `None` if `int_od` selects [`InterruptOutput::PushPull`] while
+    /// the open-drain-only MSB of `pad_int_drv` (`8..=15`) is set.
     #[must_use]
-    pub const fn from_register(value: u8) -> (Self, bool) {
-        (
+    pub const fn from_register(value: u8) -> Option<(Self, bool)> {
+        let output = if value & INT_OD_OPEN_DRAIN != 0 {
+            InterruptOutput::OpenDrain
+        } else {
+            InterruptOutput::PushPull
+        };
+        let drive_strength = value >> INT_DRV_SHIFT;
+        if drive_strength > 0x07 && matches!(output, InterruptOutput::PushPull) {
+            return None;
+        }
+        Some((
             Self {
                 mode: if value & INT_MODE_LATCHED != 0 {
                     InterruptMode::Latched
@@ -560,15 +577,11 @@ impl InterruptConfig {
                 } else {
                     InterruptPolarity::ActiveLow
                 },
-                output: if value & INT_OD_OPEN_DRAIN != 0 {
-                    InterruptOutput::OpenDrain
-                } else {
-                    InterruptOutput::PushPull
-                },
-                drive_strength: value >> INT_DRV_SHIFT,
+                output,
+                drive_strength,
             },
             value & INT_EN != 0,
-        )
+        ))
     }
 }
 
@@ -579,7 +592,7 @@ impl Default for InterruptConfig {
 }
 
 /// INT_STATUS (0x27), clear on read (p. 58).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InterruptStatus(pub u8);
 
@@ -620,7 +633,7 @@ pub(crate) const fn nvm_ok(status: u8) -> bool {
 }
 
 /// Raw measurement: sign-extended 24-bit data register values.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RawMeasurement {
     /// Temperature, 1/65536 degC per LSb (signed 24 bit).
@@ -645,7 +658,7 @@ impl RawMeasurement {
     /// p. 22). Fraction floored.
     #[must_use]
     pub const fn temperature_millicelsius(self) -> i32 {
-        temperature_millicelsius(self.temperature)
+        ((self.temperature as i64 * 1000) >> 16) as i32
     }
 
     /// Temperature in degrees Celsius.
@@ -660,7 +673,11 @@ impl RawMeasurement {
         self.pressure >> 6
     }
 
-    /// Pressure in millipascals (`raw * 1000 / 64`, exact).
+    /// Pressure in millipascals: `floor(raw * 1000 / 64)` (`15.625` mPa per LSb, floored).
+    ///
+    /// Covers the full signed 24-bit sensor range (`-8_388_608..=8_388_607`,
+    /// corresponding to `-131_072_000..=131_071_984` mPa; valid without `i32`
+    /// overflow for `raw` in `-137_438_953..=137_438_953`).
     #[must_use]
     pub const fn pressure_millipascal(self) -> i32 {
         ((self.pressure as i64 * 125) >> 3) as i32
@@ -682,6 +699,17 @@ impl RawMeasurement {
     }
 
     /// Converts to integer units.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ull_bmp580::RawMeasurement;
+    ///
+    /// let raw = RawMeasurement::from_bytes([0x00, 0x00, 0x19, 0x40, 0xF3, 0x62]);
+    /// let fixed = raw.to_fixed_point();
+    /// assert_eq!(fixed.temperature_millicelsius, 25_000);
+    /// assert_eq!(fixed.pressure_millipascal, 101_325_000);
+    /// ```
     #[must_use]
     pub const fn to_fixed_point(self) -> FixedPointMeasurement {
         FixedPointMeasurement {
@@ -702,17 +730,13 @@ pub struct Measurement {
 }
 
 /// Integer-only converted measurement.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FixedPointMeasurement {
     /// Temperature in millidegrees Celsius. `25000` means `25.000 degC`.
     pub temperature_millicelsius: i32,
     /// Pressure in millipascals. `101_325_000` means `101325 Pa`.
     pub pressure_millipascal: i32,
-}
-
-pub(crate) const fn temperature_millicelsius(raw: i32) -> i32 {
-    ((raw as i64 * 1000) >> 16) as i32
 }
 
 pub(crate) const fn sign_extend_24(xlsb: u8, lsb: u8, msb: u8) -> i32 {

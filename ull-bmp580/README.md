@@ -10,7 +10,8 @@ The default address is `0x46` (SDO to GND); use `Address::ALTERNATE` for `0x47`
 
 - Chip id check, soft reset, post-power-up checks (`init`)
 - Power modes: standby, normal, forced, continuous
-- Oversampling, output data rate and IIR filter configuration
+- Oversampling, output data rate and IIR filter configuration (including
+  `DSP_CONFIG` data-register IIR routing)
 - Forced measurement with the datasheet conversion time
 - Raw 24-bit data, `f32`, and integer output (millidegrees Celsius, pascals and
   millipascals)
@@ -18,18 +19,26 @@ The default address is `0x46` (SDO to GND); use `Address::ALTERNATE` for `0x47`
 - Raw register read/write
 - `no_std`, async, optional `defmt`
 
+## Installation
+
+```toml
+[dependencies]
+ull-bmp580 = "0.1.0"
+```
+
 ## Usage
 
 ```rust,no_run
 use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::i2c::I2c;
 use ull_bmp580::{Bmp580, Config, FixedPointMeasurement};
 
 async fn read<I2C, D>(
     i2c: I2C,
     delay: &mut D,
-) -> Result<FixedPointMeasurement, ull_bmp580::Error<I2C::Error>>
+) -> ull_bmp580::Result<FixedPointMeasurement, I2C::Error>
 where
-    I2C: embedded_hal_async::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
     let mut sensor = Bmp580::new(i2c);
@@ -38,6 +47,9 @@ where
     Ok(sensor.measure_forced(delay).await?.to_fixed_point())
 }
 ```
+
+For a blocking HAL bus, wrap it with `embassy_embedded_hal::adapter::BlockingAsync`
+and drive calls with `embassy_futures::block_on`.
 
 ## Optional Features
 
@@ -67,11 +79,14 @@ INT_SOURCE = 0, read INT_STATUS, write INT_CONFIG, then enable data ready.
 - Wait 2 ms after power-up before the first access. `init` soft-resets, checks
   CHIP_ID (`0x50`), checks STATUS (`nvm_rdy` set, `nvm_err` clear) and clears
   INT_STATUS.
-- The soft reset write (`0xB6` to CMD) is not acknowledged by the sensor; the
-  driver treats a NACK on that write as success, then waits 2 ms.
+- The soft reset command byte (`0xB6` to CMD) is not acknowledged by the sensor;
+  the driver treats a data or unspecified NACK on that write as success while
+  propagating an address NACK, then waits 2 ms.
 - Configuration registers are only writable in standby. `configure` goes to
-  standby first (3 ms) and leaves the sensor in standby; modes can only be
-  entered from standby.
+  standby first (3 ms), updates `DSP_CONFIG` so data registers read filtered
+  samples when `IirFilter` is not `Bypass` (preserving compensation and
+  other `DSP_CONFIG` bits), writes `DSP_IIR`, `OSR_CONFIG`, and `ODR_CONFIG`,
+  and leaves the sensor in standby; modes can only be entered from standby.
 - `measure_forced` waits 4 ms start-up (the deep-standby figure) plus the typical
   conversion times for the configured oversampling with a 5 % margin, rounded up
   (9 ms for the default 1x / 4x). If the sensor is not in standby it goes there
