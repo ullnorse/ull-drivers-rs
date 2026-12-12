@@ -16,6 +16,16 @@ members = [
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ullnorse/ull-drivers-rs"
+rust-version = "1.85"
+
+[workspace.dependencies]
+defmt = "1.0"
+embassy-futures = "0.1.2"
+embedded-graphics = "0.8.1"
+embedded-graphics-core = "0.4"
+embedded-hal = "1.0.0"
+embedded-hal-async = "1.0.0"
+embedded-hal-mock = { version = "0.11.1", default-features = false, features = ["eh1", "embedded-hal-async"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
