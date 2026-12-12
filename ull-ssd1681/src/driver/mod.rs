@@ -45,7 +45,7 @@ const DRIVER_OUTPUT_DATA: [u8; 3] = [0xC7, 0x00, 0x00];
 /// Data entry mode: X and Y increment, address counter moves along X
 /// (`0b011`, the power-on value; SSD1681 p.23, panel p.13). Rows are written
 /// top to bottom, left to right.
-const DATA_ENTRY_DATA: [u8; 1] = [0x03];
+const DATA_ENTRY_MODE: u8 = 0x03;
 /// X range in RAM bytes: `0x00..=0x18`, 25 bytes = 200 pixels (SSD1681 p.31).
 const RAM_X_RANGE_DATA: [u8; 2] = [0x00, 0x18];
 /// Y range in rows: `0x000..=0x0C7` (SSD1681 p.31): start low, start high,
@@ -53,30 +53,30 @@ const RAM_X_RANGE_DATA: [u8; 2] = [0x00, 0x18];
 const RAM_Y_RANGE_DATA: [u8; 4] = [0x00, 0x00, 0xC7, 0x00];
 /// Border waveform for full refresh: GS transition, follow LUT, LUT1 (white)
 /// (SSD1681 p.31, panel p.19 bit fields).
-const BORDER_FULL_DATA: [u8; 1] = [0x05];
+const BORDER_FULL: u8 = 0x05;
 /// Border waveform for partial refresh: VBD = VCOM, so the border does not
 /// flash (panel p.19 bit fields).
-const BORDER_PARTIAL_DATA: [u8; 1] = [0x80];
+const BORDER_PARTIAL: u8 = 0x80;
 /// Internal temperature sensor (`0x80`, panel p.12). The power-on value
 /// `0x48` selects an external sensor, which the board does not have.
-const TEMP_SENSOR_INTERNAL: [u8; 1] = [0x80];
+const TEMP_SENSOR_INTERNAL: u8 = 0x80;
 /// Auto fill pattern `0xF7`: first value 1 (white), step height and width
 /// 200, so the whole RAM is filled with 1 (panel p.31 step 3, p.20).
-const AUTO_FILL_WHITE: [u8; 1] = [0xF7];
+const AUTO_FILL_WHITE: u8 = 0xF7;
 /// Display update control 2 for the LUT load of the init flow: enable clock,
 /// load temperature, load LUT with display mode 1, disable clock
 /// (`0xB1`, SSD1681 p.26, panel p.14 table).
-const UPDATE_LOAD_LUT: [u8; 1] = [0xB1];
+const UPDATE_LOAD_LUT: u8 = 0xB1;
 /// Display update control 2 for a full refresh: enable clock and analog, load
 /// temperature, load LUT and display with display mode 1, disable analog and
 /// clock (`0xF7`, panel p.14 table).
-const UPDATE_FULL: [u8; 1] = [0xF7];
+const UPDATE_FULL: u8 = 0xF7;
 /// Display update control 2 for a partial refresh: as [`UPDATE_FULL`] but
 /// with display mode 2 (`0xFF`, panel p.14 table). Mode 2 is the OTP waveform
 /// used for partial refresh.
-const UPDATE_PARTIAL: [u8; 1] = [0xFF];
+const UPDATE_PARTIAL: u8 = 0xFF;
 /// Cursor start: X counter 0, Y counter 0 (`0x4F` takes two bytes).
-const RAM_X_COUNTER_START: [u8; 1] = [0x00];
+const RAM_X_COUNTER_START: u8 = 0x00;
 const RAM_Y_COUNTER_START: [u8; 2] = [0x00, 0x00];
 
 /// Hardware reset pulse width and recovery time. The panel flow only says
@@ -89,11 +89,11 @@ const SW_RESET_WAIT_MS: u32 = 10;
 /// SSD1681 p.34 steps 3 and 4).
 const CONFIG_SEQUENCE: [(u8, &[u8]); 6] = [
     (CMD_DRIVER_OUTPUT, &DRIVER_OUTPUT_DATA),
-    (CMD_DATA_ENTRY, &DATA_ENTRY_DATA),
+    (CMD_DATA_ENTRY, &[DATA_ENTRY_MODE]),
     (CMD_RAM_X_RANGE, &RAM_X_RANGE_DATA),
     (CMD_RAM_Y_RANGE, &RAM_Y_RANGE_DATA),
-    (CMD_BORDER, &BORDER_FULL_DATA),
-    (CMD_TEMP_SENSOR, &TEMP_SENSOR_INTERNAL),
+    (CMD_BORDER, &[BORDER_FULL]),
+    (CMD_TEMP_SENSOR, &[TEMP_SENSOR_INTERNAL]),
 ];
 
 /// SSD1681 e-paper controller on a GDEY0154D67 panel.
@@ -115,13 +115,13 @@ impl<SPI, DC, RST, BUSY, DELAY> Ssd1681<SPI, DC, RST, BUSY, DELAY> {
     /// Creates a driver with the default [`Config`]. No bus traffic happens
     /// until [`init`](Self::init).
     #[must_use]
-    pub fn new(spi: SPI, dc: DC, rst: RST, busy: BUSY, delay: DELAY) -> Self {
-        Self::with_config(spi, dc, rst, busy, delay, Config::default())
+    pub const fn new(spi: SPI, dc: DC, rst: RST, busy: BUSY, delay: DELAY) -> Self {
+        Self::with_config(spi, dc, rst, busy, delay, Config::DEFAULT)
     }
 
     /// Creates a driver with explicit BUSY timeouts.
     #[must_use]
-    pub fn with_config(
+    pub const fn with_config(
         spi: SPI,
         dc: DC,
         rst: RST,

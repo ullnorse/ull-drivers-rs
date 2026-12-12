@@ -1,3 +1,4 @@
+//! HAL-agnostic compile-checked full/partial refresh and deep-sleep example.
 #![allow(dead_code)]
 
 use embedded_hal::digital::{InputPin, OutputPin};

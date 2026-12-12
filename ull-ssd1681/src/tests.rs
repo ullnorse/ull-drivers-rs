@@ -93,6 +93,7 @@ fn reset_events() -> Plan {
 fn reset_and_config() -> Plan {
     join(&[
         reset_events(),
+        idle(),
         cmd(0x12, &[]),
         delay_ms(10),
         idle(),
@@ -225,9 +226,31 @@ fn init_sends_reset_config_fill_and_lut_load() {
 }
 
 #[test]
-fn wake_skips_the_ram_fill() {
+fn wake_waits_for_busy_after_hardware_reset_and_skips_ram_fill() {
     block_on(async {
-        let mut epd = driver(&join(&[reset_and_config(), load_lut()]));
+        let busy_after_hw_reset = Plan {
+            busy: vec![
+                PinTx::get(State::High),
+                PinTx::get(State::High),
+                PinTx::get(State::Low),
+            ],
+            delay: vec![DelayTx::delay_ms(1), DelayTx::delay_ms(1)],
+            ..Plan::default()
+        };
+        let mut epd = driver(&join(&[
+            reset_events(),
+            busy_after_hw_reset,
+            cmd(0x12, &[]),
+            delay_ms(10),
+            idle(),
+            cmd(0x01, &[0xC7, 0x00, 0x00]),
+            cmd(0x11, &[0x03]),
+            cmd(0x44, &[0x00, 0x18]),
+            cmd(0x45, &[0x00, 0x00, 0xC7, 0x00]),
+            cmd(0x3C, &[0x05]),
+            cmd(0x18, &[0x80]),
+            load_lut(),
+        ]));
         epd.wake().await.unwrap();
         finish(epd);
     })
@@ -402,6 +425,13 @@ fn pin_errors_name_the_pin() {
         });
         assert_eq!(epd.hardware_reset().await, Err(Error::Pin(Pin::Reset)));
         finish(epd);
+
+        let mut epd = driver(&Plan {
+            busy: vec![PinTx::get(State::Low).with_error(pin_error())],
+            ..Plan::default()
+        });
+        assert_eq!(epd.wait_until_idle(10).await, Err(Error::Pin(Pin::Busy)));
+        finish(epd);
     })
 }
 
@@ -429,12 +459,20 @@ fn custom_config_sets_timeouts() {
 }
 
 #[test]
-fn error_display_is_readable() {
+fn error_display_and_source_work() {
+    use core::error::Error as _;
     use std::string::ToString;
-    assert_eq!(
-        Error::<ErrorKind>::BusyTimeout.to_string(),
-        "e-paper BUSY timeout"
-    );
+
+    let timeout_err = Error::<std::io::Error>::BusyTimeout;
+    assert_eq!(timeout_err.to_string(), "e-paper BUSY timeout");
+    assert!(timeout_err.source().is_none());
+
+    let pin_err = Error::<std::io::Error>::Pin(Pin::Busy);
+    assert_eq!(pin_err.to_string(), "e-paper pin error: Busy");
+    assert!(pin_err.source().is_none());
+
+    let bus_err = Error::Bus(std::io::Error::other("spi fault"));
+    assert!(bus_err.source().is_some());
 }
 
 #[test]
@@ -450,4 +488,163 @@ fn partial_refresh_busy_timeout() {
         assert_eq!(epd.partial_refresh().await, Err(Error::BusyTimeout));
         finish(epd);
     })
+}
+
+#[test]
+fn framebuffer_preserves_initial_bytes_and_has_concise_debug() {
+    let mut storage = [0xA5u8; FRAME_LEN];
+    let mut fb = Framebuffer::new(&mut storage);
+    assert_eq!(fb.orientation(), Orientation::Rotate0);
+    assert_eq!(fb.as_bytes()[0], 0xA5);
+
+    let formatted = std::format!("{fb:?}");
+    assert_eq!(
+        formatted,
+        "Framebuffer { orientation: Rotate0, buffer_len: 5000 }"
+    );
+
+    fb.as_bytes_mut()[0] = 0x5A;
+    assert_eq!(fb.as_bytes()[0], 0x5A);
+
+    fb.clear(Color::White);
+    assert!(fb.as_bytes().iter().all(|&b| b == 0xFF));
+    fb.clear(Color::Black);
+    assert!(fb.as_bytes().iter().all(|&b| b == 0x00));
+}
+
+#[test]
+fn framebuffer_packs_bits_msb_first_and_clips_out_of_bounds() {
+    let mut storage = [0u8; FRAME_LEN];
+    let mut fb = Framebuffer::new(&mut storage);
+    fb.clear(Color::White);
+
+    fb.set_pixel(0, 0, Color::Black);
+    fb.set_pixel(7, 0, Color::Black);
+    fb.set_pixel(8, 0, Color::Black);
+    assert_eq!(fb.as_bytes()[0], 0b0111_1110);
+    assert_eq!(fb.as_bytes()[1], 0b0111_1111);
+    assert_eq!(fb.pixel(0, 0), Some(Color::Black));
+    assert_eq!(fb.pixel(1, 0), Some(Color::White));
+    assert_eq!(fb.pixel(7, 0), Some(Color::Black));
+
+    fb.set_pixel(0, 0, Color::White);
+    assert_eq!(fb.as_bytes()[0], 0b1111_1110);
+    assert_eq!(fb.pixel(0, 0), Some(Color::White));
+
+    // Out-of-bounds reads return None and writes are silently ignored.
+    let snapshot = *fb.as_bytes();
+    fb.set_pixel(200, 0, Color::Black);
+    fb.set_pixel(0, 200, Color::Black);
+    fb.set_pixel(u16::MAX, u16::MAX, Color::Black);
+    assert_eq!(fb.as_bytes(), &snapshot);
+    assert_eq!(fb.pixel(200, 0), None);
+    assert_eq!(fb.pixel(0, 200), None);
+}
+
+#[test]
+fn framebuffer_rotations_map_corners_and_asymmetric_points() {
+    // Expected physical (byte_index, bit_mask) when setting logical (0, 0) and (10, 3) black.
+    let cases = [
+        (Orientation::Rotate0, (0, 0x80), (76, 0x20)),
+        (Orientation::Rotate90, (24, 0x01), (274, 0x08)),
+        (Orientation::Rotate180, (4999, 0x01), (4923, 0x04)),
+        (Orientation::Rotate270, (4975, 0x80), (4725, 0x10)),
+    ];
+
+    for (orientation, (corner_byte, corner_mask), (pt_byte, pt_mask)) in cases {
+        let mut storage = [0xFFu8; FRAME_LEN];
+        let mut fb = Framebuffer::new(&mut storage).with_orientation(orientation);
+        assert_eq!(fb.orientation(), orientation);
+
+        fb.set_pixel(0, 0, Color::Black);
+        assert_eq!(
+            fb.as_bytes()[corner_byte],
+            !corner_mask,
+            "{orientation:?} corner"
+        );
+        assert_eq!(fb.pixel(0, 0), Some(Color::Black));
+        assert_eq!(fb.pixel(199, 0), Some(Color::White));
+        assert_eq!(fb.pixel(0, 199), Some(Color::White));
+        assert_eq!(fb.pixel(199, 199), Some(Color::White));
+
+        fb.set_pixel(10, 3, Color::Black);
+        assert_eq!(fb.as_bytes()[pt_byte], !pt_mask, "{orientation:?} (10, 3)");
+        assert_eq!(fb.pixel(10, 3), Some(Color::Black));
+    }
+
+    // Also verify all 4 corners round-trip distinctly under set_orientation.
+    let mut storage = [0xFFu8; FRAME_LEN];
+    let mut fb = Framebuffer::new(&mut storage);
+    fb.set_orientation(Orientation::Rotate90);
+    for (x, y) in [(0, 0), (199, 0), (0, 199), (199, 199)] {
+        fb.clear(Color::White);
+        fb.set_pixel(x, y, Color::Black);
+        assert_eq!(fb.pixel(x, y), Some(Color::Black));
+        let black_bits: u32 = fb.as_bytes().iter().map(|b| b.count_zeros()).sum();
+        assert_eq!(black_bits, 1);
+    }
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+fn draw_target_uses_epaper_binary_color_polarity() {
+    use embedded_graphics_core::Pixel;
+    use embedded_graphics_core::draw_target::DrawTarget;
+    use embedded_graphics_core::geometry::{OriginDimensions, Point, Size};
+    use embedded_graphics_core::pixelcolor::BinaryColor;
+    use embedded_graphics_core::primitives::Rectangle;
+
+    let mut storage = [0u8; FRAME_LEN];
+    let mut fb = Framebuffer::new(&mut storage);
+    assert_eq!(fb.size(), Size::new(200, 200));
+
+    // BinaryColor::Off = White paper (0xFF); BinaryColor::On = Black ink (0x00).
+    DrawTarget::clear(&mut fb, BinaryColor::Off).unwrap();
+    assert!(fb.as_bytes().iter().all(|&b| b == 0xFF));
+
+    DrawTarget::clear(&mut fb, BinaryColor::On).unwrap();
+    assert!(fb.as_bytes().iter().all(|&b| b == 0x00));
+
+    DrawTarget::clear(&mut fb, BinaryColor::Off).unwrap();
+    fb.draw_iter([
+        Pixel(Point::new(0, 0), BinaryColor::On),
+        Pixel(Point::new(-1, 0), BinaryColor::On),
+        Pixel(Point::new(200, 0), BinaryColor::On),
+    ])
+    .unwrap();
+    assert_eq!(fb.pixel(0, 0), Some(Color::Black));
+    assert_eq!(fb.as_bytes()[0], 0x7F);
+
+    fb.draw_iter([Pixel(Point::new(0, 0), BinaryColor::Off)])
+        .unwrap();
+    assert_eq!(fb.pixel(0, 0), Some(Color::White));
+    assert_eq!(fb.as_bytes()[0], 0xFF);
+
+    fb.fill_solid(
+        &Rectangle::new(Point::new(0, 0), Size::new(8, 1)),
+        BinaryColor::On,
+    )
+    .unwrap();
+    assert_eq!(fb.as_bytes()[0], 0x00);
+    assert_eq!(fb.as_bytes()[1], 0xFF);
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn driver_is_send_when_peripherals_are_send() {
+    assert_send::<Ssd1681<SpiMock<u8>, PinMock, PinMock, PinMock, CheckedDelay>>();
+    assert_send::<Framebuffer<'_>>();
+}
+
+#[cfg(feature = "defmt")]
+#[test]
+fn public_types_implement_defmt_format() {
+    fn assert_format<T: defmt::Format>() {}
+    assert_format::<Color>();
+    assert_format::<Orientation>();
+    assert_format::<Config>();
+    assert_format::<DeepSleepMode>();
+    assert_format::<Pin>();
+    assert_format::<Error<u8>>();
 }

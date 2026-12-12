@@ -29,11 +29,42 @@ pub const PARTIAL_REFRESH_TYPICAL_MS: u32 = 260;
 /// refreshes to limit afterimages (GDEY0154D67 datasheet p.22).
 pub const PARTIALS_BEFORE_FULL: u8 = 5;
 
+/// E-paper pixel colour.
+///
+/// In SSD1681 black/white RAM (`0x24` / `0x26`), bit `1` is white paper and
+/// bit `0` is black ink.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Color {
+    /// White paper background (RAM bit `1`).
+    White,
+    /// Black ink (RAM bit `0`).
+    Black,
+}
+
+/// Clockwise display rotation applied when drawing into
+/// [`Framebuffer`](crate::Framebuffer).
+///
+/// The panel is 200 x 200 pixels, so every orientation has the same bounds.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Orientation {
+    /// No rotation (`0` degrees).
+    #[default]
+    Rotate0,
+    /// 90 degrees clockwise.
+    Rotate90,
+    /// 180 degrees clockwise.
+    Rotate180,
+    /// 270 degrees clockwise.
+    Rotate270,
+}
+
 /// BUSY timeouts, in milliseconds.
 ///
 /// The datasheets give typical times only. The defaults are several times the
 /// typical value because waveforms are slower at low temperature.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Timeout for commands that raise BUSY briefly: software reset, RAM
@@ -45,13 +76,19 @@ pub struct Config {
     pub partial_refresh_timeout_ms: u32,
 }
 
+impl Config {
+    /// Default BUSY timeouts: 1 s for short commands, 6 s for full refresh,
+    /// and 1.5 s for partial refresh.
+    pub const DEFAULT: Self = Self {
+        command_timeout_ms: 1_000,
+        full_refresh_timeout_ms: 3 * FULL_REFRESH_TYPICAL_MS,
+        partial_refresh_timeout_ms: 1_500,
+    };
+}
+
 impl Default for Config {
     fn default() -> Self {
-        Self {
-            command_timeout_ms: 1_000,
-            full_refresh_timeout_ms: 3 * FULL_REFRESH_TYPICAL_MS,
-            partial_refresh_timeout_ms: 1_500,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -61,7 +98,7 @@ impl Default for Config {
 /// keep it (SSD1681 datasheet p.36, Table 10-1; panel datasheet p.21, "Ram
 /// data retain" / "Ram data not retain"). Codes: SSD1681 p.23, panel p.11.
 /// Leaving deep sleep requires a hardware reset (SSD1681 p.23, panel p.11).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DeepSleepMode {
     /// `0b01`: deep sleep mode 1, RAM data retained but not accessible.
@@ -82,8 +119,9 @@ impl DeepSleepMode {
 }
 
 /// Pin that failed.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Pin {
     /// Data/command select pin.
     DataCommand,
@@ -94,8 +132,9 @@ pub enum Pin {
 }
 
 /// Errors returned by the driver.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Error<BusError> {
     /// SPI transport error.
     Bus(BusError),
@@ -118,4 +157,14 @@ where
     }
 }
 
-impl<BusError> core::error::Error for Error<BusError> where BusError: core::fmt::Debug {}
+impl<BusError> core::error::Error for Error<BusError>
+where
+    BusError: core::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Bus(error) => Some(error),
+            Self::Pin(_) | Self::BusyTimeout => None,
+        }
+    }
+}
