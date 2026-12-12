@@ -1,7 +1,10 @@
+//! HAL-agnostic compile-checked continuous SpO2 FIFO streaming example.
+
 use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::i2c::I2c;
 use ull_max30101::{
-    AdcRange, Config, Error, FifoConfig, InterruptEnable, LedAmplitudes, Max30101, Mode,
-    PulseWidth, Sample, SampleRate, Spo2Config,
+    AdcRange, Config, FifoConfig, InterruptEnable, LedAmplitudes, Max30101, Mode, PulseWidth,
+    Sample, SampleRate, Spo2Config,
 };
 
 /// Configures SpO2 mode (red and IR) and drains the FIFO once the A_FULL
@@ -10,15 +13,15 @@ use ull_max30101::{
 /// signal). No HR or SpO2 algorithm runs.
 ///
 /// Wire the sensor's INT pin (open-drain, active low) to a GPIO and run the
-/// loop body when it goes low, or poll `fifo_status()?.available()` instead.
+/// loop body when it goes low, or poll `fifo_status().await?.available()` instead.
 #[allow(dead_code)]
 async fn stream_spo2<I2C, D>(
     i2c: I2C,
     delay: &mut D,
     mut handle: impl FnMut(&[Sample], u8),
-) -> Result<(), Error<I2C::Error>>
+) -> ull_max30101::Result<(), I2C::Error>
 where
-    I2C: embedded_hal_async::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
     let mut sensor = Max30101::new(i2c);

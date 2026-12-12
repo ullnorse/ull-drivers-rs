@@ -1,11 +1,9 @@
-use embedded_hal_async::{
-    delay::DelayNs,
-    i2c::{I2c, SevenBitAddress},
-};
+use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::i2c::{I2c, SevenBitAddress};
 
 use crate::types::{
     Config, DieTemperature, Error, FifoRead, FifoStatus, INT2_DIE_TEMP_RDY, InterruptEnable,
-    InterruptStatus, Mode, Result, Sample,
+    InterruptStatus, Mode, PART_ID, Result, Sample,
 };
 
 use super::{
@@ -14,8 +12,7 @@ use super::{
     REG_INTERRUPT_ENABLE_1, REG_INTERRUPT_ENABLE_2, REG_INTERRUPT_STATUS_1, REG_INTERRUPT_STATUS_2,
     REG_LED_PULSE_AMPLITUDE_1, REG_MODE_CONFIG, REG_MULTI_LED_SLOTS_1_2, REG_PART_ID,
     REG_REVISION_ID, REG_SPO2_CONFIG, RESET_POLL_ATTEMPTS, RESET_POLL_MS,
-    TEMPERATURE_POLL_ATTEMPTS, TEMPERATURE_POLL_MS, decode_samples, fifo_read_count,
-    samples_per_chunk, verify_part_id,
+    TEMPERATURE_POLL_ATTEMPTS, TEMPERATURE_POLL_MS, decode_samples,
 };
 
 impl<I2C> Max30101<I2C>
@@ -23,18 +20,34 @@ where
     I2C: I2c<SevenBitAddress>,
 {
     /// Reads PART_ID (`0x15` on the MAX30101).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the I2C read fails.
     pub async fn part_id(&mut self) -> Result<u8, I2C::Error> {
         self.read_register(REG_PART_ID).await
     }
 
     /// Reads REV_ID. The value is a revision code with no fixed value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the I2C read fails.
     pub async fn revision_id(&mut self) -> Result<u8, I2C::Error> {
         self.read_register(REG_REVISION_ID).await
     }
 
     /// Reads PART_ID and returns [`Error::UnexpectedPartId`] if it is not `0x15`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnexpectedPartId`] if `PART_ID` is not `0x15`, or
+    /// [`Error::Bus`] if the I2C read fails.
     pub async fn check_part_id(&mut self) -> Result<(), I2C::Error> {
-        verify_part_id(self.part_id().await?)
+        match self.part_id().await? {
+            PART_ID => Ok(()),
+            other => Err(Error::UnexpectedPartId(other)),
+        }
     }
 
     /// Sets MODE.RESET and polls MODE once per millisecond until the bit
@@ -44,8 +57,12 @@ where
     /// power-on state, which also leaves the device in an unusable mode
     /// (`000`) until [`Self::configure`]; [`Self::read_fifo`] returns
     /// [`Error::NotConfigured`] until then. The datasheet gives no reset
-    /// duration (p. 19). Returns [`Error::ResetTimeout`] after 10 polls. A
-    /// reset does not raise PWR_RDY.
+    /// duration (p. 19). A reset does not raise PWR_RDY.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ResetTimeout`] if `MODE.RESET` has not cleared after
+    /// 10 polls, or [`Error::Bus`] on I2C failure.
     ///
     /// # Cancellation
     ///
@@ -71,6 +88,12 @@ where
 
     /// Resets the device and checks PART_ID.
     ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ResetTimeout`] if reset does not complete,
+    /// [`Error::UnexpectedPartId`] if `PART_ID` is not `0x15`, or
+    /// [`Error::Bus`] on I2C failure.
+    ///
     /// # Cancellation
     ///
     /// Not cancel-safe. Dropped during the reset it behaves like [`Self::reset`]:
@@ -93,8 +116,12 @@ where
     /// device is running afterwards. This is also the way to change mode: the
     /// driver stores the FIFO layout for [`Self::read_fifo`].
     ///
+    /// After a bus error the stored layout is cleared.
+    ///
+    /// # Errors
+    ///
     /// Returns [`Error::InvalidConfig`] without touching the bus unless
-    /// [`Config::is_valid`]. After a bus error the stored layout is cleared.
+    /// [`Config::is_valid`], or [`Error::Bus`] if any register write fails.
     ///
     /// # Cancellation
     ///
@@ -135,6 +162,10 @@ where
 
     /// Enters shutdown by read-modify-write of MODE (SHDN = 1). Registers keep
     /// their values and all interrupts are cleared (p. 19).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if reading or writing `MODE_CONFIG` fails.
     pub async fn shutdown(&mut self) -> Result<(), I2C::Error> {
         self.update_register(REG_MODE_CONFIG, MODE_SHUTDOWN, MODE_SHUTDOWN)
             .await
@@ -142,6 +173,10 @@ where
 
     /// Leaves shutdown by read-modify-write of MODE (SHDN = 0); the previous
     /// mode and configuration are still in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if reading or writing `MODE_CONFIG` fails.
     pub async fn wake(&mut self) -> Result<(), I2C::Error> {
         self.update_register(REG_MODE_CONFIG, MODE_SHUTDOWN, 0)
             .await
@@ -149,6 +184,10 @@ where
 
     /// Writes the interrupt enable registers 0x02 and 0x03 in one transfer.
     /// Sources not set are disabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the register write fails.
     pub async fn set_interrupt_enable(
         &mut self,
         enable: InterruptEnable,
@@ -164,6 +203,10 @@ where
     /// the returned value. Reading FIFO_DATA ([`Self::read_fifo`]) also clears
     /// all flags (p. 14), so call this first. Reading TFRAC
     /// ([`Self::read_die_temperature`]) clears DIE_TEMP_RDY.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the burst read fails.
     pub async fn interrupt_status(&mut self) -> Result<InterruptStatus, I2C::Error> {
         let mut data = [0u8; 2];
         self.read_registers(REG_INTERRUPT_STATUS_1, &mut data)
@@ -173,6 +216,10 @@ where
 
     /// Reads the FIFO write pointer, overflow counter and read pointer
     /// (0x04 to 0x06) in one transfer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the burst read fails.
     pub async fn fifo_status(&mut self) -> Result<FifoStatus, I2C::Error> {
         let mut data = [0u8; 3];
         self.read_registers(REG_FIFO_WRITE_POINTER, &mut data)
@@ -182,6 +229,10 @@ where
 
     /// Clears the write pointer, overflow counter and read pointer to zero
     /// (one three-byte write), which empties the FIFO.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the register write fails.
     pub async fn clear_fifo(&mut self) -> Result<(), I2C::Error> {
         self.write_bytes(&[REG_FIFO_WRITE_POINTER, 0, 0, 0]).await
     }
@@ -200,10 +251,15 @@ where
     /// **Reading FIFO_DATA clears all interrupt flags** (p. 14), A_FULL and
     /// DIE_TEMP_RDY included; read [`Self::interrupt_status`] first.
     ///
-    /// The returned [`FifoRead::lost`] reports samples dropped on a full
-    /// FIFO. Samples are decoded with the layout the last
-    /// [`Self::configure`] set; returns [`Error::NotConfigured`] without
-    /// touching the bus if there is none.
+    /// The returned [`FifoRead::lost`] reports samples lost or overwritten on a
+    /// full FIFO. Samples are decoded with the layout the last
+    /// [`Self::configure`] set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotConfigured`] without touching the bus if
+    /// [`Self::configure`] has not succeeded since construction or reset, or
+    /// [`Error::Bus`] if any I2C read fails.
     ///
     /// # Cancellation
     ///
@@ -214,9 +270,9 @@ where
     pub async fn read_fifo(&mut self, samples: &mut [Sample]) -> Result<FifoRead, I2C::Error> {
         let format = self.format.ok_or(Error::NotConfigured)?;
         let status = self.fifo_status().await?;
-        let count = fifo_read_count(status, samples.len());
+        let count = usize::from(status.available()).min(samples.len());
         let mut buffer = [0u8; FIFO_CHUNK_LEN];
-        for chunk in samples[..count].chunks_mut(samples_per_chunk(format)) {
+        for chunk in samples[..count].chunks_mut(FIFO_CHUNK_LEN / format.bytes_per_sample()) {
             let bytes = &mut buffer[..chunk.len() * format.bytes_per_sample()];
             self.read_registers(REG_FIFO_DATA, bytes).await?;
             decode_samples(format, bytes, chunk);
@@ -231,24 +287,29 @@ where
     ///
     /// TEMP_EN reads back 0 straight after it is written (observed on
     /// hardware), so completion is detected with DIE_TEMP_RDY instead. That
-    /// flag only sets while DIE_TEMP_RDY_EN is on, so this enables it, starts
-    /// the conversion, polls interrupt status 2 every 5 ms (up to 100 ms;
-    /// typical 29 ms, p. 4), reads TINT and TFRAC in one transfer, and then
-    /// restores interrupt enable 2 to its previous value.
+    /// flag only sets while DIE_TEMP_RDY_EN is on, so this enables it when not
+    /// already set, reads interrupt status 2 once to clear any stale
+    /// `DIE_TEMP_RDY` flag, starts the conversion, polls interrupt status 2
+    /// every 5 ms (up to 100 ms; typical 29 ms, p. 4), reads TINT and TFRAC in
+    /// one transfer, and restores interrupt enable 2 if it was modified.
     ///
     /// Only interrupt status 2 is read: each status register clears only its
     /// own flags, so a pending A_FULL or PPG_RDY in status 1 survives.
     ///
-    /// Returns [`Error::TemperatureTimeout`] if DIE_TEMP_RDY never sets.
+    /// # Errors
+    ///
+    /// Returns [`Error::TemperatureTimeout`] if `DIE_TEMP_RDY` does not set
+    /// within 100 ms, or [`Error::Bus`] on I2C failure (preserving the primary
+    /// conversion error if restoring `INTERRUPT_ENABLE_2` also fails).
     ///
     /// # Cancellation
     ///
     /// Not cancel-safe. Dropped after the conversion started, it keeps running
     /// (typically 29 ms, polled for up to 100 ms here) and the result is lost.
-    /// Interrupt enable 2 is left with DIE_TEMP_RDY enabled instead of restored, so
-    /// INT can assert when the conversion ends. Wait 100 ms, read interrupt status 2
-    /// to clear DIE_TEMP_RDY, and write interrupt enable 2 (register `0x03`) back to
-    /// the value you want.
+    /// If `DIE_TEMP_RDY_EN` was off beforehand, interrupt enable 2 is left with
+    /// it enabled, so INT can assert when the conversion ends. Wait 100 ms,
+    /// read interrupt status 2 to clear DIE_TEMP_RDY, and write interrupt
+    /// enable 2 (register `0x03`) back to the value you want.
     pub async fn read_die_temperature<D>(
         &mut self,
         delay: &mut D,
@@ -257,15 +318,23 @@ where
         D: DelayNs,
     {
         let enable = self.read_register(REG_INTERRUPT_ENABLE_2).await?;
-        self.write_register(REG_INTERRUPT_ENABLE_2, enable | INT2_DIE_TEMP_RDY)
-            .await?;
-        let temperature = self.convert_die_temperature(delay).await;
-        self.write_register(REG_INTERRUPT_ENABLE_2, enable).await?;
-        temperature
+        let needs_enable = enable & INT2_DIE_TEMP_RDY == 0;
+        if needs_enable {
+            self.write_register(REG_INTERRUPT_ENABLE_2, enable | INT2_DIE_TEMP_RDY)
+                .await?;
+        }
+        let result = self.convert_die_temperature(delay).await;
+        if needs_enable {
+            let restore = self.write_register(REG_INTERRUPT_ENABLE_2, enable).await;
+            if result.is_ok() {
+                restore?;
+            }
+        }
+        result
     }
 
-    /// Starts a conversion and waits for DIE_TEMP_RDY; see
-    /// [`Self::read_die_temperature`].
+    /// Clears any stale DIE_TEMP_RDY flag, starts a conversion, and waits for
+    /// DIE_TEMP_RDY; see [`Self::read_die_temperature`].
     async fn convert_die_temperature<D>(
         &mut self,
         delay: &mut D,
@@ -273,6 +342,7 @@ where
     where
         D: DelayNs,
     {
+        self.read_register(REG_INTERRUPT_STATUS_2).await?;
         self.write_register(REG_DIE_TEMP_CONFIG, DIE_TEMP_EN)
             .await?;
         for _ in 0..TEMPERATURE_POLL_ATTEMPTS {
@@ -299,6 +369,10 @@ where
     }
 
     /// Raw escape hatch: reads one register.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the I2C transfer fails.
     pub async fn read_register(&mut self, register: u8) -> Result<u8, I2C::Error> {
         let mut data = [0u8; 1];
         self.read_registers(register, &mut data).await?;
@@ -308,6 +382,10 @@ where
     /// Raw escape hatch: reads registers starting at `register` in one
     /// transfer. The address auto-increments, except in FIFO_DATA (0x07),
     /// which is read repeatedly, and after 0xFF (p. 15).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the I2C transfer fails.
     pub async fn read_registers(
         &mut self,
         register: u8,
@@ -320,6 +398,10 @@ where
     }
 
     /// Raw escape hatch: writes one register.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Bus`] if the I2C write fails.
     pub async fn write_register(&mut self, register: u8, value: u8) -> Result<(), I2C::Error> {
         self.write_bytes(&[register, value]).await
     }

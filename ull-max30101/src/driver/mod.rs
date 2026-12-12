@@ -1,8 +1,6 @@
 mod io;
 
-use crate::types::{
-    Address, BYTES_PER_CHANNEL, Error, FifoFormat, FifoStatus, PART_ID, Result, Sample,
-};
+use crate::types::{Address, BYTES_PER_CHANNEL, FifoFormat, Sample};
 
 // Register addresses, register map (pp. 11-12).
 const REG_INTERRUPT_STATUS_1: u8 = 0x00; // 0x01 (status 2) follows
@@ -47,25 +45,6 @@ const TEMPERATURE_POLL_ATTEMPTS: u32 = 20;
 /// buffer stays small inside async futures.
 const FIFO_CHUNK_LEN: usize = 16 * BYTES_PER_CHANNEL;
 
-/// Returns [`Error::UnexpectedPartId`] unless `id` is the MAX30101's.
-fn verify_part_id<E>(id: u8) -> Result<(), E> {
-    if id == PART_ID {
-        Ok(())
-    } else {
-        Err(Error::UnexpectedPartId(id))
-    }
-}
-
-/// Samples [`Max30101::read_fifo`] reads: the waiting ones, at most `capacity`.
-fn fifo_read_count(status: FifoStatus, capacity: usize) -> usize {
-    usize::from(status.available()).min(capacity)
-}
-
-/// Whole samples per FIFO_DATA transfer.
-const fn samples_per_chunk(format: FifoFormat) -> usize {
-    FIFO_CHUNK_LEN / format.bytes_per_sample()
-}
-
 /// Decodes `bytes` into `samples`, one sample per [`FifoFormat::bytes_per_sample`].
 fn decode_samples(format: FifoFormat, bytes: &[u8], samples: &mut [Sample]) {
     for (sample, bytes) in samples
@@ -99,13 +78,13 @@ pub struct Max30101<I2C> {
 impl<I2C> Max30101<I2C> {
     /// Creates a driver using the `0x57` address.
     #[must_use]
-    pub fn new(i2c: I2C) -> Self {
+    pub const fn new(i2c: I2C) -> Self {
         Self::with_address(i2c, Address::DEFAULT)
     }
 
     /// Creates a driver using the selected 7-bit address.
     #[must_use]
-    pub fn with_address(i2c: I2C, address: Address) -> Self {
+    pub const fn with_address(i2c: I2C, address: Address) -> Self {
         Self {
             i2c,
             address: address.as_u8(),

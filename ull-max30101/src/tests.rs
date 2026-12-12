@@ -137,7 +137,12 @@ fn config_registers_encode_the_datasheet_layouts() {
     assert_eq!(Mode::Spo2.bits(), 0b011);
     assert_eq!(Mode::MultiLed(three).bits(), 0b111);
     assert_eq!(SampleAveraging::X1.samples(), 1);
+    assert_eq!(SampleAveraging::X4.samples(), 4);
     assert_eq!(SampleAveraging::X32.samples(), 32);
+    assert_eq!(AdcRange::Na2048.full_scale_na(), 2048);
+    assert_eq!(AdcRange::Na4096.full_scale_na(), 4096);
+    assert_eq!(AdcRange::Na8192.full_scale_na(), 8192);
+    assert_eq!(AdcRange::Na16384.full_scale_na(), 16384);
 }
 
 #[test]
@@ -299,9 +304,12 @@ fn fifo_pointers_wrap_around() {
     assert_eq!(status(0, 0, 31).available(), 1);
     assert_eq!(status(31, 0, 0).available(), 31);
     assert_eq!(status(7, 0, 7).available(), 0);
-    // Equal pointers with lost samples mean the FIFO is full; the counter
-    // saturates at 31 (p. 14).
+    // Any non-zero overflow_count means the FIFO is full (32 unread samples),
+    // both with equal pointers (rollover disabled) and unequal pointers
+    // (rollover enabled, where WR advances past RD; pp. 14, 18).
     assert_eq!(status(7, 2, 7).available(), 32);
+    assert_eq!(status(10, 3, 7).available(), 32);
+    assert_eq!(status(1, 1, 0).available(), 32);
     assert_eq!(status(7, 0x1F, 7).overflow_count, 31);
     assert_eq!(status(7, 0x1F, 7).available(), 32);
     // Exactly full with nothing lost is indistinguishable from empty.
@@ -694,6 +702,7 @@ fn die_temperature_waits_for_die_temp_rdy() {
     let mut driver = Max30101::new(I2cMock::new(&[
         rd(0x03, &[0x80]), // interrupt enable 2 before: unrelated bit kept
         wr(&[0x03, 0x82]),
+        rd(0x01, &[0x00]), // clear any stale DIE_TEMP_RDY before starting
         wr(&[0x21, 0x01]),
         rd(0x01, &[0x00]),       // status 2: not ready
         rd(0x01, &[0x02]),       // status 2: DIE_TEMP_RDY
@@ -711,11 +720,76 @@ fn die_temperature_waits_for_die_temp_rdy() {
 }
 
 #[test]
+fn die_temperature_skips_enable_writes_when_already_enabled_and_clears_stale_flag() {
+    let mut driver = Max30101::new(I2cMock::new(&[
+        rd(0x03, &[0x82]), // DIE_TEMP_RDY_EN already set: no writes to 0x03
+        rd(0x01, &[0x02]), // stale DIE_TEMP_RDY cleared before conversion starts
+        wr(&[0x21, 0x01]),
+        rd(0x01, &[0x00]), // poll 1: still converting (stale flag did not short-circuit)
+        rd(0x01, &[0x02]), // poll 2: fresh conversion ready
+        rd(0x1F, &[0x14, 0x04]), // 20.25 degC
+    ]));
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(5), DelayTx::delay_ms(5)]);
+
+    let temperature = block_on(driver.read_die_temperature(&mut delay)).unwrap();
+
+    assert_eq!(temperature.micro_celsius(), 20_250_000);
+    driver.release().done();
+    delay.done();
+}
+
+#[test]
 fn die_temperature_times_out_and_restores_the_enable() {
-    let mut txs = vec![rd(0x03, &[0x02]), wr(&[0x03, 0x02]), wr(&[0x21, 0x01])];
+    let mut txs = vec![
+        rd(0x03, &[0x00]),
+        wr(&[0x03, 0x02]),
+        rd(0x01, &[0x00]),
+        wr(&[0x21, 0x01]),
+    ];
     txs.extend((0..20).map(|_| rd(0x01, &[0x00])));
     // The enable register is written back to its previous value.
-    txs.push(wr(&[0x03, 0x02]));
+    txs.push(wr(&[0x03, 0x00]));
+    let mut driver = Max30101::new(I2cMock::new(&txs));
+    let delays: Vec<_> = (0..20).map(|_| DelayTx::delay_ms(5)).collect();
+    let mut delay = CheckedDelay::new(&delays);
+
+    assert_eq!(
+        block_on(driver.read_die_temperature(&mut delay)),
+        Err(Error::TemperatureTimeout)
+    );
+
+    driver.release().done();
+    delay.done();
+}
+
+#[test]
+fn die_temperature_preserves_primary_error_when_restore_write_also_fails() {
+    let mut driver = Max30101::new(I2cMock::new(&[
+        rd(0x03, &[0x00]),
+        wr(&[0x03, 0x02]),
+        rd(0x01, &[0x00]),
+        wr(&[0x21, 0x01]).with_error(ErrorKind::ArbitrationLoss),
+        wr(&[0x03, 0x00]).with_error(ErrorKind::Other),
+    ]));
+    let mut delay = CheckedDelay::new(&[]);
+
+    assert_eq!(
+        block_on(driver.read_die_temperature(&mut delay)),
+        Err(Error::Bus(ErrorKind::ArbitrationLoss))
+    );
+
+    driver.release().done();
+    delay.done();
+
+    // Also preserves TemperatureTimeout when the restore write fails.
+    let mut txs = vec![
+        rd(0x03, &[0x00]),
+        wr(&[0x03, 0x02]),
+        rd(0x01, &[0x00]),
+        wr(&[0x21, 0x01]),
+    ];
+    txs.extend((0..20).map(|_| rd(0x01, &[0x00])));
+    txs.push(wr(&[0x03, 0x00]).with_error(ErrorKind::Other));
     let mut driver = Max30101::new(I2cMock::new(&txs));
     let delays: Vec<_> = (0..20).map(|_| DelayTx::delay_ms(5)).collect();
     let mut delay = CheckedDelay::new(&delays);
@@ -769,4 +843,11 @@ fn errors_display() {
         Error::<ErrorKind>::ResetTimeout.to_string(),
         "reset did not complete"
     );
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn driver_is_send_when_i2c_is_send() {
+    assert_send::<Max30101<I2cMock>>();
 }

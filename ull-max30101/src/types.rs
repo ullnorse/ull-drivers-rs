@@ -43,7 +43,7 @@ pub(crate) const INT2_DIE_TEMP_RDY: u8 = 1 << 1;
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 /// MAX30101 I2C address.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Address(u8);
 
@@ -75,8 +75,9 @@ impl Default for Address {
 }
 
 /// Driver errors.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Error<BusError> {
     /// Bus error from the HAL.
     Bus(BusError),
@@ -126,7 +127,7 @@ where
 /// MAX30102 has no green LED).
 ///
 /// LED1 is red, LED2 is IR; LED3 and LED4 both drive green, Table 9 (p. 22).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Led {
     /// LED1, 660 nm.
@@ -152,7 +153,7 @@ impl Led {
 ///
 /// Each FIFO sample holds one channel per used slot, in slot order. One to
 /// three LEDs, each at most once, fill SLOT1 onwards; SLOT4 stays disabled.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Slots {
     /// The first `len` entries are used; the rest are always `Led::Red`.
@@ -229,7 +230,7 @@ impl Slots {
 
 /// Operating mode, `MODE[2:0]` (Table 4, p. 19). Codes `000`, `001` and
 /// `100`..`110` are "do not use" and are not modelled.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Mode {
     /// Heart-rate mode (code 010): red LED only.
@@ -262,7 +263,7 @@ impl Mode {
 }
 
 /// SpO2 ADC full-scale range, `SPO2_ADC_RGE[1:0]` (Table 5, p. 19).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AdcRange {
     /// 2048 nA full scale (code 00).
@@ -279,12 +280,7 @@ impl AdcRange {
     /// Full-scale input current in nA.
     #[must_use]
     pub const fn full_scale_na(self) -> u16 {
-        match self {
-            Self::Na2048 => 2048,
-            Self::Na4096 => 4096,
-            Self::Na8192 => 8192,
-            Self::Na16384 => 16384,
-        }
+        2048 << (self as u16)
     }
 }
 
@@ -293,7 +289,7 @@ impl AdcRange {
 ///
 /// The allowed rate depends on the pulse width and mode (Tables 11 and 12,
 /// p. 24); see [`Self::is_allowed`].
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SampleRate {
     /// 50 samples per second (code 000).
@@ -350,7 +346,7 @@ impl SampleRate {
             _ => self.doubled().widest_with_two_leds(),
         };
         match widest {
-            Some(widest) => pulse_width.code() <= widest.code(),
+            Some(widest) => (pulse_width as u8) <= (widest as u8),
             None => false,
         }
     }
@@ -391,7 +387,7 @@ impl SampleRate {
 
 /// LED pulse width, `LED_PW[1:0]` (Table 7, p. 20). It also sets the ADC
 /// resolution. Red, IR and green share one pulse width.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PulseWidth {
     /// 69 us (68.95), 15-bit ADC (code 00).
@@ -405,11 +401,6 @@ pub enum PulseWidth {
 }
 
 impl PulseWidth {
-    /// `LED_PW[1:0]` code.
-    const fn code(self) -> u8 {
-        self as u8
-    }
-
     /// Nominal pulse width in microseconds.
     #[must_use]
     pub const fn microseconds(self) -> u16 {
@@ -437,7 +428,7 @@ impl PulseWidth {
 ///
 /// FIFO data is left-justified: the MSB is always in bit 17 of the 3-byte
 /// word whatever the resolution (Tables 1 and 2, pp. 15-16).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AdcResolution {
     /// 15 bits.
@@ -468,6 +459,15 @@ impl AdcResolution {
     /// Bits 23:18 of the word are unused (p. 16) and are masked off; the
     /// remaining 18-bit left-justified value is shifted right by
     /// `18 - bits`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ull_max30101::AdcResolution;
+    ///
+    /// assert_eq!(AdcResolution::Bits18.decode([0xFE, 0x34, 0x56]), 0x23456);
+    /// assert_eq!(AdcResolution::Bits16.decode([0x02, 0x34, 0x56]), 0x8D15);
+    /// ```
     #[must_use]
     pub const fn decode(self, bytes: [u8; 3]) -> u32 {
         let word = ((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | bytes[2] as u32;
@@ -477,7 +477,7 @@ impl AdcResolution {
 
 /// Sample averaging, `SMP_AVE[2:0]` (Table 3, p. 18): adjacent samples are
 /// averaged on chip and decimated before they reach the FIFO.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SampleAveraging {
     /// No averaging (code 000).
@@ -498,14 +498,7 @@ impl SampleAveraging {
     /// Number of samples averaged into one FIFO sample.
     #[must_use]
     pub const fn samples(self) -> u8 {
-        match self {
-            Self::X1 => 1,
-            Self::X2 => 2,
-            Self::X4 => 4,
-            Self::X8 => 8,
-            Self::X16 => 16,
-            Self::X32 => 32,
-        }
+        1 << (self as u8)
     }
 }
 
@@ -516,7 +509,7 @@ impl SampleAveraging {
 /// `0xF` at 17. A threshold of 32 is not offered: a FIFO holding exactly 32
 /// samples has equal pointers and a zero overflow counter, which reads as
 /// empty (see [`FifoStatus::available`]).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct AlmostFull(u8);
 
@@ -557,7 +550,7 @@ impl Default for AlmostFull {
 }
 
 /// FIFO configuration, register 0x08 (p. 18).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FifoConfig {
     /// SMP_AVE.
@@ -590,7 +583,7 @@ impl Default for FifoConfig {
 }
 
 /// SpO2 configuration, register 0x0A (p. 19).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Spo2Config {
     /// ADC full-scale range.
@@ -625,7 +618,7 @@ impl Default for Spo2Config {
 /// The raw value is about 0.2 mA per step (`0x01` = 0.2 mA, `0x1F` = 6.2 mA,
 /// `0x7F` = 25.4 mA, `0xFF` = 51.0 mA typical). The datasheet warns that the
 /// real current varies significantly from part to part.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct LedAmplitudes {
     /// LED1_PA, red.
@@ -639,7 +632,7 @@ pub struct LedAmplitudes {
 }
 
 /// Complete configuration written by [`crate::Max30101::configure`].
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Operating mode, including the multi-LED slots.
@@ -723,21 +716,20 @@ impl FifoFormat {
 
 /// Result of [`crate::Max30101::read_fifo`].
 #[must_use]
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FifoRead {
     /// Samples written to the front of the caller's buffer.
     pub samples: usize,
-    /// OVF_COUNTER before the read: samples the device dropped because the
+    /// OVF_COUNTER before the read: samples lost or overwritten because the
     /// FIFO was full (saturates at 31). The device resets the counter once
-    /// the read pointer advances (p. 14), so this is the only report of the
-    /// loss.
+    /// a sample is read (p. 14), so this is the only report of the loss.
     pub lost: u8,
 }
 
 /// One decoded FIFO sample. Right-justified ADC codes (`0..2^bits`); a LED
 /// that is not part of the configured layout is `None`.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Sample {
     /// Red channel.
@@ -749,7 +741,7 @@ pub struct Sample {
 }
 
 /// FIFO pointers, registers 0x04 to 0x06 (p. 14).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FifoStatus {
     /// FIFO_WR_PTR, 5 bits: where the next sample is written.
@@ -769,20 +761,26 @@ impl FifoStatus {
         }
     }
 
-    /// Samples waiting in the FIFO: `(write - read)` modulo 32 (the pointer
-    /// wrap-around the datasheet mentions on p. 17).
+    /// Samples waiting in the FIFO (`0..=32`).
     ///
-    /// Equal pointers mean an empty FIFO, or a full one holding 32 samples.
-    /// They are reported as full only if the overflow counter is non-zero,
-    /// which is the only evidence the registers give. A FIFO that is full
-    /// without having lost a sample yet reads as empty.
+    /// `OVF_COUNTER` only increments when a new sample arrives while the FIFO
+    /// is already full (32 unread samples), whether rollover is enabled or
+    /// disabled, and resets once the host reads `FIFO_DATA` (pp. 14, 18).
+    /// Therefore any non-zero `overflow_count` means all 32 FIFO slots hold
+    /// unread samples (even when `FIFO_ROLLOVER_EN = 1` advances
+    /// `write_pointer` past `read_pointer`).
+    ///
+    /// When `overflow_count == 0`, returns `(write_pointer - read_pointer)`
+    /// modulo 32 (p. 17). A FIFO holding exactly 32 samples with nothing lost
+    /// yet has equal pointers and `overflow_count == 0`, which is
+    /// indistinguishable from empty; drain on `A_FULL` (`17..=31`) before
+    /// reaching 32.
     #[must_use]
     pub const fn available(self) -> u8 {
-        let diff = self.write_pointer.wrapping_sub(self.read_pointer) & FIFO_POINTER_MASK;
-        if diff == 0 && self.overflow_count != 0 {
+        if self.overflow_count != 0 {
             FIFO_DEPTH
         } else {
-            diff
+            self.write_pointer.wrapping_sub(self.read_pointer) & FIFO_POINTER_MASK
         }
     }
 }
@@ -791,7 +789,7 @@ impl FifoStatus {
 /// All are disabled at reset.
 ///
 /// PWR_RDY cannot be disabled (p. 14), so it is not listed.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InterruptEnable {
     /// A_FULL_EN: FIFO almost full.
@@ -827,7 +825,7 @@ impl InterruptEnable {
 /// (p. 13), so a second read does not repeat them. Reading FIFO_DATA also
 /// clears **all** flags, not only PPG_RDY (p. 14): read the status before
 /// [`crate::Max30101::read_fifo`].
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InterruptStatus {
     /// A_FULL: the FIFO reached the almost-full threshold.
@@ -856,7 +854,7 @@ impl InterruptStatus {
 }
 
 /// Die temperature, registers 0x1F and 0x20 (p. 23).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct DieTemperature {
     integer: i8,

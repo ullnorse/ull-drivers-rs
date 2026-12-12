@@ -26,15 +26,23 @@ against datasheet 19-8453 Rev 2, 9/18.
 - Raw register read/write
 - `no_std`, async, optional `defmt`
 
+## Installation
+
+```toml
+[dependencies]
+ull-max30101 = "0.1.0"
+```
+
 ## Usage
 
 ```rust,no_run
 use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::i2c::I2c;
 use ull_max30101::{Config, FifoRead, Max30101, Sample};
 
-async fn read<I2C, D>(i2c: I2C, delay: &mut D) -> Result<FifoRead, ull_max30101::Error<I2C::Error>>
+async fn read<I2C, D>(i2c: I2C, delay: &mut D) -> ull_max30101::Result<FifoRead, I2C::Error>
 where
-    I2C: embedded_hal_async::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
     let mut sensor = Max30101::new(i2c);
@@ -46,6 +54,9 @@ where
     sensor.read_fifo(&mut samples).await
 }
 ```
+
+For a blocking HAL bus, wrap it with `embassy_embedded_hal::adapter::BlockingAsync`
+and drive calls with `embassy_futures::block_on`.
 
 ## Optional Features
 
@@ -82,22 +93,27 @@ ull-max30101 = { version = "0.1.0", features = ["defmt"] }
   not auto-increment its address, and the read pointer advances per sample).
   It also returns OVF_COUNTER as `FifoRead::lost`; the device resets that
   counter once the read pointer moves, so it is reported nowhere else.
-- Equal read and write pointers mean empty, or full with 32 samples. The
-  driver reports full only when the overflow counter (saturating at 31) is
-  non-zero; a FIFO that is exactly full with nothing lost reads as empty.
-  `AlmostFull` therefore accepts 17 to 31 unread samples, not 32.
+- `OVF_COUNTER` (saturating at 31) only increments when a new sample arrives
+  while the FIFO is already full (32 unread samples), whether rollover is
+  enabled or disabled. Whenever `overflow_count > 0`, `FifoStatus::available`
+  reports 32 samples (even when rollover advances `write_pointer` past
+  `read_pointer`). When `overflow_count == 0`, equal read and write pointers
+  mean either empty or an exactly full FIFO of 32 samples with nothing lost
+  yet, which reads as empty; `AlmostFull` therefore accepts 17 to 31 unread
+  samples, not 32.
 - Reading the interrupt status registers clears the flags. `interrupt_status`
   returns them once; keep the value. Reading FIFO_DATA also clears **all**
   flags, not only PPG_RDY (p. 14), so call `interrupt_status` before
   `read_fifo`.
-- `read_die_temperature` triggers a conversion (29 ms typical) and polls
-  DIE_TEMP_RDY in interrupt status 2 every 5 ms for up to 100 ms
-  (`Error::TemperatureTimeout`). On hardware, TEMP_EN reads back 0 right
-  after it is written, so it cannot signal completion, and DIE_TEMP_RDY only
-  sets while DIE_TEMP_RDY_EN is on. The driver turns that enable on for the
-  conversion and restores interrupt enable 2 afterwards. Each status
-  register clears only its own flags (checked on hardware), so a pending
-  A_FULL or PPG_RDY in status 1 is not lost.
+- `read_die_temperature` clears any stale `DIE_TEMP_RDY` flag in interrupt
+  status 2, triggers a conversion (29 ms typical) and polls `DIE_TEMP_RDY`
+  every 5 ms for up to 100 ms (`Error::TemperatureTimeout`). On hardware,
+  TEMP_EN reads back 0 right after it is written, so it cannot signal
+  completion, and `DIE_TEMP_RDY` only sets while `DIE_TEMP_RDY_EN` is on. If
+  `DIE_TEMP_RDY_EN` is not already set, the driver enables it for the
+  conversion and restores interrupt enable 2 afterwards. Each status register
+  clears only its own flags (checked on hardware), so a pending A_FULL or
+  PPG_RDY in status 1 is not lost.
 - LED current is about 0.2 mA per step, 51.0 mA typical at `0xFF` (Table 8),
   and varies strongly between parts. The green LED exists on the MAX30101
   only and is driven by both LED3_PA and LED4_PA (Table 9); the driver writes
@@ -115,7 +131,7 @@ started:
 | `init` | as `reset`; after the reset, call `init` again |
 | `configure` | configuration partial, stored layout cleared, sensor may already be running; call `configure` again |
 | `read_fifo` | sensor keeps sampling; samples already read are gone; check `fifo_status` |
-| `read_die_temperature` | conversion finishes, result lost, DIE_TEMP_RDY left enabled; wait 100 ms, read interrupt status 2, restore interrupt enable 2 |
+| `read_die_temperature` | conversion finishes, result lost, `DIE_TEMP_RDY_EN` may stay enabled; wait 100 ms, read interrupt status 2, restore interrupt enable 2 |
 
 The other methods are single transfers or a read followed by one write. The raw
 escape hatches leave sequencing to the caller.
