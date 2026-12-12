@@ -21,7 +21,7 @@ pub const FRAME_LEN: usize = PIXEL_COUNT * 2;
 ///
 /// Coordinates are those of the current [`Orientation`]. The display is
 /// square, so every orientation has the same bounds.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Area {
     x: u16,
@@ -41,6 +41,17 @@ impl Area {
 
     /// Creates an area. Returns `None` when it is empty or does not fit in
     /// the 240 x 240 frame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ull_gc9a01::Area;
+    ///
+    /// let strip = Area::new(0, 120, 240, 20).unwrap();
+    /// assert_eq!((strip.x_end(), strip.y_end()), (239, 139));
+    /// assert_eq!(strip.pixel_count(), 4_800);
+    /// assert!(Area::new(200, 0, 41, 10).is_none());
+    /// ```
     #[must_use]
     pub const fn new(x: u16, y: u16, width: u16, height: u16) -> Option<Self> {
         if width == 0
@@ -135,7 +146,7 @@ const fn range_bytes(start: u16, end: u16) -> [u8; 4] {
 /// (`LCD_direction` in the lcdwiki MSP1281 V1.0 demo, `lcd.c`), which uses
 /// the same MADCTL bits. Which physical edge is "up" depends on how the
 /// module is mounted.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Orientation {
     /// No rotation: MY = 0, MX = 0, MV = 0.
@@ -151,7 +162,7 @@ pub enum Orientation {
 
 /// Order of the colour filter on the panel, the MADCTL BGR bit
 /// (datasheet p.127: 0 = RGB, 1 = BGR colour filter panel).
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ColorOrder {
     /// BGR = 0.
@@ -191,7 +202,7 @@ pub const fn madctl(orientation: Orientation, color_order: ColorOrder) -> u8 {
 ///
 /// The default reproduces the module maker's init code: no rotation, BGR,
 /// inversion on.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Rotation.
@@ -205,15 +216,18 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self {
-            orientation: Orientation::Rotate0,
-            color_order: ColorOrder::Bgr,
-            inverted: true,
-        }
+        Self::DEFAULT
     }
 }
 
 impl Config {
+    /// Default configuration matching the module maker's init sequence.
+    pub const DEFAULT: Self = Self {
+        orientation: Orientation::Rotate0,
+        color_order: ColorOrder::Bgr,
+        inverted: true,
+    };
+
     /// The MADCTL parameter for this configuration.
     #[must_use]
     pub const fn madctl(&self) -> u8 {
@@ -257,6 +271,17 @@ const fn doubled_offset(v: u16) -> u32 {
 /// Returns `None` when `y` is outside the frame. Every row of the frame has
 /// at least two visible pixels. Use it to skip invisible corners when
 /// filling rows.
+///
+/// # Examples
+///
+/// ```
+/// use ull_gc9a01::{is_visible, visible_span};
+///
+/// assert!(!is_visible(0, 0));
+/// assert!(is_visible(120, 120));
+/// assert_eq!(visible_span(0), Some((109, 130)));
+/// assert_eq!(visible_span(120), Some((0, 239)));
+/// ```
 #[must_use]
 pub const fn visible_span(y: u16) -> Option<(u16, u16)> {
     if y >= HEIGHT {
@@ -273,8 +298,9 @@ pub const fn visible_span(y: u16) -> Option<(u16, u16)> {
 }
 
 /// Pin that failed.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Pin {
     /// Data/command select pin.
     DataCommand,
@@ -285,8 +311,9 @@ pub enum Pin {
 }
 
 /// Errors returned by the driver.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Error<BusError> {
     /// SPI transport error.
     Bus(BusError),
@@ -306,11 +333,21 @@ where
     }
 }
 
-impl<BusError> core::error::Error for Error<BusError> where BusError: core::fmt::Debug {}
+impl<BusError> core::error::Error for Error<BusError>
+where
+    BusError: core::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Bus(error) => Some(error),
+            Self::Pin(_) => None,
+        }
+    }
+}
 
 /// Placeholder for a module whose backlight pin is not driven by the MCU
 /// (for example tied to 3.3 V). Setting it does nothing.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct NoBacklight;
 

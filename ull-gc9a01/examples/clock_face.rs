@@ -1,3 +1,4 @@
+//! HAL-agnostic compile-checked clock-face framebuffer example.
 #![allow(dead_code)]
 
 use embedded_graphics::pixelcolor::Rgb565;

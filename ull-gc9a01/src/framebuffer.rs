@@ -14,10 +14,18 @@ use crate::types::{Area, FRAME_LEN};
 ///
 /// With the `graphics` feature it implements `embedded-graphics-core`'s
 /// `DrawTarget<Color = Rgb565>`.
-#[derive(Debug)]
 pub struct Framebuffer<'a> {
     buffer: &'a mut [u8],
     area: Area,
+}
+
+impl core::fmt::Debug for Framebuffer<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Framebuffer")
+            .field("area", &self.area)
+            .field("buffer_len", &self.buffer.len())
+            .finish()
+    }
 }
 
 impl<'a> Framebuffer<'a> {
@@ -28,7 +36,8 @@ impl<'a> Framebuffer<'a> {
         (buffer.len() == area.pixel_count() * 2).then_some(Self { buffer, area })
     }
 
-    /// Uses a full-frame buffer for the whole display.
+    /// Uses a full-frame buffer for the whole display without clearing the
+    /// caller's bytes.
     #[must_use]
     pub fn full(buffer: &'a mut [u8; FRAME_LEN]) -> Self {
         Self {
@@ -46,6 +55,7 @@ impl<'a> Framebuffer<'a> {
     /// Moves the buffer to another area of the same size, for drawing the
     /// next strip. Returns `false` and keeps the old area when the sizes
     /// differ. The pixels are kept.
+    #[must_use]
     pub fn set_area(&mut self, area: Area) -> bool {
         if area.pixel_count() != self.area.pixel_count() {
             return false;
@@ -142,17 +152,30 @@ mod graphics {
         }
 
         fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
-            let area = area.intersection(&self.bounding_box());
-            let Some(bottom_right) = area.bottom_right() else {
+            let clipped = area.intersection(&self.bounding_box());
+            let Some(bottom_right) = clipped.bottom_right() else {
                 return Ok(());
             };
-            let color = raw(color);
-            // The intersection lies inside the buffer's area, so every
-            // coordinate fits in u16.
-            for y in area.top_left.y..=bottom_right.y {
-                for x in area.top_left.x..=bottom_right.x {
-                    self.set_pixel(x as u16, y as u16, color);
-                }
+            let bytes = raw(color).to_be_bytes();
+            let fb_x = usize::from(self.area.x());
+            let fb_y = usize::from(self.area.y());
+            let stride = usize::from(self.area.width()) * 2;
+            // `clipped` lies inside `self.bounding_box()`, so every coordinate
+            // is >= fb_x / fb_y and fits within `self.buffer`.
+            let col_start = clipped.top_left.x as usize - fb_x;
+            let row_bytes = (bottom_right.x - clipped.top_left.x + 1) as usize * 2;
+            let row_start = clipped.top_left.y as usize - fb_y;
+            let row_count = (bottom_right.y - clipped.top_left.y + 1) as usize;
+            let first_offset = row_start * stride + col_start * 2;
+
+            for pixel in self.buffer[first_offset..first_offset + row_bytes].chunks_exact_mut(2) {
+                pixel.copy_from_slice(&bytes);
+            }
+            for row in 1..row_count {
+                self.buffer.copy_within(
+                    first_offset..first_offset + row_bytes,
+                    first_offset + row * stride,
+                );
             }
             Ok(())
         }

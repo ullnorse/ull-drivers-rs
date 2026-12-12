@@ -163,13 +163,13 @@ impl<SPI, DC, RST, DELAY> Gc9a01<SPI, DC, RST, DELAY> {
     /// Creates a driver with the default [`Config`] and no backlight pin. No
     /// bus traffic happens until [`init`](Self::init).
     #[must_use]
-    pub fn new(spi: SPI, dc: DC, rst: RST, delay: DELAY) -> Self {
-        Self::with_config(spi, dc, rst, delay, Config::default())
+    pub const fn new(spi: SPI, dc: DC, rst: RST, delay: DELAY) -> Self {
+        Self::with_config(spi, dc, rst, delay, Config::DEFAULT)
     }
 
     /// Creates a driver with an explicit [`Config`].
     #[must_use]
-    pub fn with_config(spi: SPI, dc: DC, rst: RST, delay: DELAY, config: Config) -> Self {
+    pub const fn with_config(spi: SPI, dc: DC, rst: RST, delay: DELAY, config: Config) -> Self {
         Self {
             spi,
             dc,

@@ -92,84 +92,85 @@ fn reset_events() -> Plan {
 }
 
 /// The module maker's init sequence (lcdwiki MSP1281 V1.0 `lcd.c`), written
-/// out here independently of the driver's table. `madctl` and `inversion`
-/// are the two entries the driver takes from `Config`.
-fn vendor_sequence(madctl: u8, inversion: u8) -> Vec<(u8, Vec<u8>)> {
-    vec![
-        (0xEF, vec![]),
-        (0xEB, vec![0x14]),
-        (0xFE, vec![]),
-        (0xEF, vec![]),
-        (0xEB, vec![0x14]),
-        (0x84, vec![0x40]),
-        (0x85, vec![0xFF]),
-        (0x86, vec![0xFF]),
-        (0x87, vec![0xFF]),
-        (0x88, vec![0x0A]),
-        (0x89, vec![0x21]),
-        (0x8A, vec![0x00]),
-        (0x8B, vec![0x80]),
-        (0x8C, vec![0x01]),
-        (0x8D, vec![0x01]),
-        (0x8E, vec![0xFF]),
-        (0x8F, vec![0xFF]),
-        (0xB6, vec![0x00, 0x20]),
-        (0x36, vec![madctl]),
-        (0x3A, vec![0x05]),
-        (0x90, vec![0x08, 0x08, 0x08, 0x08]),
-        (0xBD, vec![0x06]),
-        (0xBC, vec![0x00]),
-        (0xFF, vec![0x60, 0x01, 0x04]),
-        (0xC3, vec![0x13]),
-        (0xC4, vec![0x13]),
-        (0xC9, vec![0x22]),
-        (0xBE, vec![0x11]),
-        (0xE1, vec![0x10, 0x0E]),
-        (0xDF, vec![0x21, 0x0C, 0x02]),
-        (0xF0, vec![0x45, 0x09, 0x08, 0x08, 0x26, 0x2A]),
-        (0xF1, vec![0x43, 0x70, 0x72, 0x36, 0x37, 0x6F]),
-        (0xF2, vec![0x45, 0x09, 0x08, 0x08, 0x26, 0x2A]),
-        (0xF3, vec![0x43, 0x70, 0x72, 0x36, 0x37, 0x6F]),
-        (0xED, vec![0x1B, 0x0B]),
-        (0xAE, vec![0x77]),
-        (0xCD, vec![0x63]),
-        (
-            0x70,
-            vec![0x07, 0x07, 0x04, 0x0E, 0x0F, 0x09, 0x07, 0x08, 0x03],
-        ),
-        (0xE8, vec![0x34]),
-        (
-            0x62,
-            vec![
-                0x18, 0x0D, 0x71, 0xED, 0x70, 0x70, 0x18, 0x0F, 0x71, 0xEF, 0x70, 0x70,
-            ],
-        ),
-        (
-            0x63,
-            vec![
-                0x18, 0x11, 0x71, 0xF1, 0x70, 0x70, 0x18, 0x13, 0x71, 0xF3, 0x70, 0x70,
-            ],
-        ),
-        (0x64, vec![0x28, 0x29, 0xF1, 0x01, 0xF1, 0x00, 0x07]),
-        (
-            0x66,
-            vec![0x3C, 0x00, 0xCD, 0x67, 0x45, 0x45, 0x10, 0x00, 0x00, 0x00],
-        ),
-        (
-            0x67,
-            vec![0x00, 0x3C, 0x00, 0x00, 0x00, 0x01, 0x54, 0x10, 0x32, 0x98],
-        ),
-        (0x74, vec![0x10, 0x85, 0x80, 0x00, 0x00, 0x4E, 0x00]),
-        (0x98, vec![0x3E, 0x07]),
-        (0x35, vec![]),
-        (inversion, vec![]),
-    ]
-}
+/// out here independently of the driver's table.
+const VENDOR_SEQUENCE: &[(u8, &[u8])] = &[
+    (0xEF, &[]),
+    (0xEB, &[0x14]),
+    (0xFE, &[]),
+    (0xEF, &[]),
+    (0xEB, &[0x14]),
+    (0x84, &[0x40]),
+    (0x85, &[0xFF]),
+    (0x86, &[0xFF]),
+    (0x87, &[0xFF]),
+    (0x88, &[0x0A]),
+    (0x89, &[0x21]),
+    (0x8A, &[0x00]),
+    (0x8B, &[0x80]),
+    (0x8C, &[0x01]),
+    (0x8D, &[0x01]),
+    (0x8E, &[0xFF]),
+    (0x8F, &[0xFF]),
+    (0xB6, &[0x00, 0x20]),
+    (0x36, &[0x08]),
+    (0x3A, &[0x05]),
+    (0x90, &[0x08, 0x08, 0x08, 0x08]),
+    (0xBD, &[0x06]),
+    (0xBC, &[0x00]),
+    (0xFF, &[0x60, 0x01, 0x04]),
+    (0xC3, &[0x13]),
+    (0xC4, &[0x13]),
+    (0xC9, &[0x22]),
+    (0xBE, &[0x11]),
+    (0xE1, &[0x10, 0x0E]),
+    (0xDF, &[0x21, 0x0C, 0x02]),
+    (0xF0, &[0x45, 0x09, 0x08, 0x08, 0x26, 0x2A]),
+    (0xF1, &[0x43, 0x70, 0x72, 0x36, 0x37, 0x6F]),
+    (0xF2, &[0x45, 0x09, 0x08, 0x08, 0x26, 0x2A]),
+    (0xF3, &[0x43, 0x70, 0x72, 0x36, 0x37, 0x6F]),
+    (0xED, &[0x1B, 0x0B]),
+    (0xAE, &[0x77]),
+    (0xCD, &[0x63]),
+    (
+        0x70,
+        &[0x07, 0x07, 0x04, 0x0E, 0x0F, 0x09, 0x07, 0x08, 0x03],
+    ),
+    (0xE8, &[0x34]),
+    (
+        0x62,
+        &[
+            0x18, 0x0D, 0x71, 0xED, 0x70, 0x70, 0x18, 0x0F, 0x71, 0xEF, 0x70, 0x70,
+        ],
+    ),
+    (
+        0x63,
+        &[
+            0x18, 0x11, 0x71, 0xF1, 0x70, 0x70, 0x18, 0x13, 0x71, 0xF3, 0x70, 0x70,
+        ],
+    ),
+    (0x64, &[0x28, 0x29, 0xF1, 0x01, 0xF1, 0x00, 0x07]),
+    (
+        0x66,
+        &[0x3C, 0x00, 0xCD, 0x67, 0x45, 0x45, 0x10, 0x00, 0x00, 0x00],
+    ),
+    (
+        0x67,
+        &[0x00, 0x3C, 0x00, 0x00, 0x00, 0x01, 0x54, 0x10, 0x32, 0x98],
+    ),
+    (0x74, &[0x10, 0x85, 0x80, 0x00, 0x00, 0x4E, 0x00]),
+    (0x98, &[0x3E, 0x07]),
+    (0x35, &[]),
+    (0x21, &[]),
+];
 
 fn init_traffic(madctl: u8, inversion: u8) -> Plan {
     let mut parts = vec![reset_events()];
-    for (command, data) in vendor_sequence(madctl, inversion) {
-        parts.push(cmd(command, &data));
+    for &(command, data) in VENDOR_SEQUENCE {
+        match command {
+            0x36 => parts.push(cmd(0x36, &[madctl])),
+            0x21 => parts.push(cmd(inversion, &[])),
+            _ => parts.push(cmd(command, data)),
+        }
     }
     parts.push(cmd(0x11, &[]));
     parts.push(delay_ms(120));
@@ -436,10 +437,11 @@ fn set_pixel_is_a_one_pixel_window() {
 }
 
 #[test]
-fn write_pixel_bytes_is_one_spi_write() {
+fn write_pixel_bytes_is_one_spi_write_and_skips_empty_slice() {
     block_on(async {
         let bytes = solid(0x1234, 1_000);
         let mut display = driver(&ramwr(&[&bytes]));
+        display.write_pixel_bytes(&[]).await.unwrap();
         display.write_pixel_bytes(&bytes).await.unwrap();
         finish(display);
     })
@@ -600,12 +602,16 @@ fn failed_madctl_keeps_the_old_orientation() {
 }
 
 #[test]
-fn error_display_is_readable() {
+fn error_display_and_source_work() {
+    use core::error::Error as _;
     use std::string::ToString;
-    assert_eq!(
-        Error::<ErrorKind>::Pin(Pin::Reset).to_string(),
-        "display pin error: Reset"
-    );
+
+    let pin_err = Error::<std::io::Error>::Pin(Pin::Reset);
+    assert_eq!(pin_err.to_string(), "display pin error: Reset");
+    assert!(pin_err.source().is_none());
+
+    let bus_err = Error::Bus(std::io::Error::other("spi fault"));
+    assert!(bus_err.source().is_some());
 }
 
 #[test]
@@ -629,12 +635,16 @@ fn framebuffer_checks_length_and_uses_display_coordinates() {
 }
 
 #[test]
-fn full_framebuffer_covers_the_frame() {
+fn full_framebuffer_covers_the_frame_and_has_concise_debug() {
     let mut buffer = [0u8; FRAME_LEN];
     let mut framebuffer = Framebuffer::full(&mut buffer);
     framebuffer.set_pixel(239, 239, 0x1234);
     assert_eq!(framebuffer.area(), Area::FULL);
     assert_eq!(&framebuffer.as_bytes()[FRAME_LEN - 2..], &[0x12, 0x34]);
+
+    let formatted = std::format!("{framebuffer:?}");
+    assert!(formatted.contains("buffer_len: 115200"), "{formatted}");
+    assert!(formatted.len() < 160, "{formatted}");
 }
 
 #[cfg(feature = "graphics")]
@@ -666,15 +676,41 @@ fn draw_target_writes_rgb565_and_clips_to_the_area() {
 
     framebuffer
         .fill_solid(
-            &Rectangle::new(Point::new(102, 40), Size::new(10, 11)),
+            &Rectangle::new(Point::new(102, 40), Size::new(10, 12)),
             Rgb565::BLUE,
         )
         .unwrap();
-    // Rows 50 only (40..=50 clipped to 50..=52), columns 102..=103.
+    // Rows 50..=51 (40..=51 clipped to 50..=52), columns 102..=103.
+    assert_eq!(framebuffer.pixel(101, 50), Some(0));
     assert_eq!(framebuffer.pixel(102, 50), Some(0x001F));
     assert_eq!(framebuffer.pixel(103, 50), Some(0x001F));
-    assert_eq!(framebuffer.pixel(102, 51), Some(0));
+    assert_eq!(framebuffer.pixel(101, 51), Some(0));
+    assert_eq!(framebuffer.pixel(102, 51), Some(0x001F));
+    assert_eq!(framebuffer.pixel(103, 51), Some(0x001F));
+    assert_eq!(framebuffer.pixel(102, 52), Some(0));
 
     framebuffer.clear(Rgb565::GREEN).unwrap();
     assert!(framebuffer.as_bytes().chunks(2).all(|p| p == [0x07, 0xE0]));
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn driver_is_send_when_peripherals_are_send() {
+    assert_send::<Gc9a01<SpiMock<u8>, PinMock, PinMock, CheckedDelay>>();
+    assert_send::<Gc9a01<SpiMock<u8>, PinMock, PinMock, CheckedDelay, PinMock>>();
+    assert_send::<Framebuffer<'_>>();
+}
+
+#[cfg(feature = "defmt")]
+#[test]
+fn public_types_implement_defmt_format() {
+    fn assert_format<T: defmt::Format>() {}
+    assert_format::<Area>();
+    assert_format::<Orientation>();
+    assert_format::<ColorOrder>();
+    assert_format::<Config>();
+    assert_format::<Pin>();
+    assert_format::<Error<u8>>();
+    assert_format::<NoBacklight>();
 }

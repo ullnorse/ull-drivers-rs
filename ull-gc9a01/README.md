@@ -19,7 +19,16 @@ The driver takes:
 
 The driver has no MCU or HAL code. The same code runs on any chip whose HAL
 provides these traits; only the platform crate that builds the SPI device and
-pins differs.
+pins differs. For a blocking HAL bus, wrap it in
+`embassy_embedded_hal::adapter::BlockingAsync` and drive calls with
+`embassy_futures::block_on`.
+
+## Installation
+
+```toml
+[dependencies]
+ull-gc9a01 = "0.1.0"
+```
 
 ## Usage
 
@@ -94,14 +103,15 @@ Enable the `graphics` feature to implement `DrawTarget<Color = Rgb565>` on
 `Framebuffer`:
 
 ```toml
-ull-gc9a01 = { git = "https://github.com/ullnorse/ull-drivers-rs", features = ["graphics"] }
+ull-gc9a01 = { version = "0.1.0", features = ["graphics"] }
 ```
 
 `Framebuffer` implements `Dimensions` with its area as the bounding box, not
 `OriginDimensions`, because a strip does not start at the origin.
-`DrawTarget` is synchronous and the bus is async, so the driver itself is not
-a `DrawTarget`; this follows `ull-ssd1306`, where drawing goes to a buffer and
-`flush` does the I/O.
+`DrawTarget` is synchronous and the bus is async, and a full 240x240 RGB565
+frame is 115 200 bytes (unlike `ull-ssd1306`, whose 1 KB OLED buffer lives
+inside `BufferedGraphicsMode`), so `Gc9a01` keeps the buffer external in
+`Framebuffer`: drawing goes to memory and `flush` performs the SPI write.
 
 ## Features
 

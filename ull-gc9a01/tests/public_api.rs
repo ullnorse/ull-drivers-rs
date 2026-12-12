@@ -1,3 +1,5 @@
+//! Public API smoke tests for `ull-gc9a01`.
+
 use embassy_futures::block_on;
 use embedded_hal_mock::eh1::{
     delay::{CheckedDelay, NoopDelay, Transaction as DelayTx},
