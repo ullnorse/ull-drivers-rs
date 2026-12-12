@@ -1,3 +1,5 @@
+//! HAL-agnostic compile-checked single-shot SHT4x measurement example.
+
 use embedded_hal_async::{delay::DelayNs, i2c::I2c};
 use ull_sht4x::{FixedPointMeasurement, Repeatability, Sht4x};
 
@@ -5,7 +7,7 @@ use ull_sht4x::{FixedPointMeasurement, Repeatability, Sht4x};
 async fn read_single_measurement<I2C, D>(
     i2c: I2C,
     delay: &mut D,
-) -> Result<FixedPointMeasurement, ull_sht4x::Error<I2C::Error>>
+) -> ull_sht4x::Result<FixedPointMeasurement, I2C::Error>
 where
     I2C: I2c,
     D: DelayNs,

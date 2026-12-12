@@ -34,11 +34,12 @@ fn measurement_bytes(temperature: u16, humidity: u16) -> Vec<u8> {
 #[test]
 fn crc_matches_datasheet_example() {
     // Table 6 (p. 9): CRC(0xBEEF) = 0x92.
-    assert_eq!(crc8([0xBE, 0xEF]), 0x92);
+    const BEEF_CRC: u8 = crc8([0xBE, 0xEF]);
+    assert_eq!(BEEF_CRC, 0x92);
 }
 
 #[test]
-fn converts_endpoints() {
+fn converts_endpoints_and_matches_64bit_reference_across_all_u16() {
     let zero = RawMeasurement {
         temperature: 0,
         humidity: 0,
@@ -58,6 +59,18 @@ fn converts_endpoints() {
     assert_eq!(full.relative_humidity_hundredths(), 10_000);
     assert_eq!(full.temperature_celsius(), 130.0);
     assert_eq!(full.relative_humidity(), 100.0);
+
+    for ticks in 0..=u16::MAX {
+        let raw = RawMeasurement {
+            temperature: ticks,
+            humidity: ticks,
+        };
+        let expected_temp = (-45_000 + (175_000 * i64::from(ticks)) / 65_535) as i32;
+        let expected_rh_unclamped = -600 + (12_500 * i64::from(ticks)) / 65_535;
+        let expected_rh = expected_rh_unclamped.clamp(0, 10_000) as u16;
+        assert_eq!(raw.temperature_millicelsius(), expected_temp);
+        assert_eq!(raw.relative_humidity_hundredths(), expected_rh);
+    }
 }
 
 #[test]
@@ -151,24 +164,27 @@ fn formats_errors_for_logs() {
 fn address_validation() {
     assert_eq!(Address::default().as_u8(), 0x44);
     assert_eq!(Address::ALTERNATE.as_u8(), 0x45);
+    assert_eq!(Address::CD1B.as_u8(), 0x46);
+    assert_eq!(Address::custom(0x43), None);
+    assert_eq!(Address::custom(0x44), Some(Address::DEFAULT));
     assert_eq!(Address::custom(0x45), Some(Address::ALTERNATE));
-    assert_eq!(Address::custom(0x46), None);
+    assert_eq!(Address::custom(0x46), Some(Address::CD1B));
+    assert_eq!(Address::custom(0x47), None);
 }
 
 #[test]
 fn measure_high_writes_command_waits_and_reads_six_bytes() {
-    let mut i2c = I2cMock::new(&command_then_read(
+    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(9)]);
+    let mut sensor = Sht4x::new(I2cMock::new(&command_then_read(
         ADDRESS,
         0xFD,
         measurement_bytes(0x6666, 0x6666),
-    ));
-    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(9)]);
-    let mut sensor = Sht4x::new(i2c.clone());
+    )));
 
     let raw = block_on(sensor.measure_raw(&mut delay, Repeatability::High)).unwrap();
 
     assert_eq!(raw.temperature, 0x6666);
-    i2c.done();
+    sensor.release().done();
     delay.done();
 }
 
@@ -179,41 +195,44 @@ fn repeatability_commands_and_delays() {
         (Repeatability::Medium, 0xF6, 5),
         (Repeatability::Low, 0xE0, 2),
     ] {
-        let mut i2c = I2cMock::new(&command_then_read(
+        let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(delay_ms)]);
+        let mut sensor = Sht4x::new(I2cMock::new(&command_then_read(
             ADDRESS,
             command,
             measurement_bytes(0, 0),
-        ));
-        let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(delay_ms)]);
-        let mut sensor = Sht4x::new(i2c.clone());
+        )));
         block_on(sensor.measure(&mut delay, repeatability)).unwrap();
-        i2c.done();
+        sensor.release().done();
         delay.done();
     }
 }
 
 #[test]
-fn measure_returns_converted_units() {
-    let mut i2c = I2cMock::new(&command_then_read(
-        0x45,
-        0xE0,
-        measurement_bytes(0x6666, 0x6666),
-    ));
-    let mut sensor = Sht4x::with_address(i2c.clone(), Address::ALTERNATE);
+fn measure_returns_converted_units_on_alternate_and_cd1b_addresses() {
+    for (addr, raw_addr) in [(Address::ALTERNATE, 0x45), (Address::CD1B, 0x46)] {
+        let mut sensor = Sht4x::with_address(
+            I2cMock::new(&command_then_read(
+                raw_addr,
+                0xE0,
+                measurement_bytes(0x6666, 0x6666),
+            )),
+            addr,
+        );
 
-    let measurement = block_on(sensor.measure(&mut NoopDelay::new(), Repeatability::Low)).unwrap();
+        let measurement =
+            block_on(sensor.measure(&mut NoopDelay::new(), Repeatability::Low)).unwrap();
 
-    assert!((measurement.temperature_celsius - 25.0).abs() < 1e-3);
-    assert_eq!(sensor.address(), 0x45);
-    i2c.done();
+        assert!((measurement.temperature_celsius - 25.0).abs() < 1e-3);
+        assert_eq!(sensor.address(), raw_addr);
+        sensor.release().done();
+    }
 }
 
 #[test]
 fn measure_rejects_bad_crc() {
     let mut bytes = measurement_bytes(0x1234, 0x5678);
     bytes[5] ^= 0xFF;
-    let mut i2c = I2cMock::new(&command_then_read(ADDRESS, 0xFD, bytes));
-    let mut sensor = Sht4x::new(i2c.clone());
+    let mut sensor = Sht4x::new(I2cMock::new(&command_then_read(ADDRESS, 0xFD, bytes)));
 
     assert!(matches!(
         block_on(sensor.measure_raw(&mut NoopDelay::new(), Repeatability::High)),
@@ -222,18 +241,17 @@ fn measure_rejects_bad_crc() {
             ..
         })
     ));
-    i2c.done();
+    sensor.release().done();
 }
 
 #[test]
 fn reads_serial_number() {
     let mut bytes = word_bytes(0x1234);
     bytes.extend(word_bytes(0x5678));
-    let mut i2c = I2cMock::new(&command_then_read(ADDRESS, 0x89, bytes));
-    let mut sensor = Sht4x::new(i2c.clone());
+    let mut sensor = Sht4x::new(I2cMock::new(&command_then_read(ADDRESS, 0x89, bytes)));
 
     assert_eq!(block_on(sensor.serial_number()).unwrap(), 0x1234_5678);
-    i2c.done();
+    sensor.release().done();
 }
 
 #[test]
@@ -261,13 +279,12 @@ fn serial_number_checks_both_crcs() {
 
 #[test]
 fn soft_reset_writes_command_and_waits() {
-    let mut i2c = I2cMock::new(&[I2cTx::write(ADDRESS, vec![0x94])]);
     let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(1)]);
-    let mut sensor = Sht4x::new(i2c.clone());
+    let mut sensor = Sht4x::new(I2cMock::new(&[I2cTx::write(ADDRESS, vec![0x94])]));
 
     block_on(sensor.soft_reset(&mut delay)).unwrap();
 
-    i2c.done();
+    sensor.release().done();
     delay.done();
 }
 
@@ -281,57 +298,59 @@ fn heater_commands_match_table_7() {
         (HeaterPower::Mw20, HeaterDuration::Long, 0x1E, 1109),
         (HeaterPower::Mw20, HeaterDuration::Short, 0x15, 119),
     ] {
-        let mut i2c = I2cMock::new(&command_then_read(
+        let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(delay_ms)]);
+        let mut sensor = Sht4x::new(I2cMock::new(&command_then_read(
             ADDRESS,
             command,
             measurement_bytes(1, 2),
-        ));
-        let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(delay_ms)]);
-        let mut sensor = Sht4x::new(i2c.clone());
+        )));
 
         let raw = block_on(sensor.measure_with_heater_raw(&mut delay, power, duration)).unwrap();
 
         assert_eq!((raw.temperature, raw.humidity), (1, 2));
-        i2c.done();
+        sensor.release().done();
         delay.done();
     }
 }
 
 #[test]
 fn raw_escape_hatches() {
-    let mut i2c = I2cMock::new(&command_then_read(ADDRESS, 0xAB, vec![1, 2, 3, 4, 5, 6]));
-    let mut sensor = Sht4x::new(i2c.clone());
+    let mut sensor = Sht4x::new(I2cMock::new(&command_then_read(
+        ADDRESS,
+        0xAB,
+        vec![1, 2, 3, 4, 5, 6],
+    )));
 
     block_on(sensor.write_command(0xAB)).unwrap();
     assert_eq!(
         block_on(sensor.read_response_raw()).unwrap(),
         [1, 2, 3, 4, 5, 6]
     );
-    i2c.done();
+    sensor.release().done();
 }
 
 #[test]
 fn bus_errors_propagate() {
-    let mut i2c = I2cMock::new(&[I2cTx::write(ADDRESS, vec![0xFD]).with_error(ErrorKind::Other)]);
-    let mut sensor = Sht4x::new(i2c.clone());
+    let mut sensor = Sht4x::new(I2cMock::new(&[
+        I2cTx::write(ADDRESS, vec![0xFD]).with_error(ErrorKind::Other)
+    ]));
     assert_eq!(
         block_on(sensor.measure_raw(&mut NoopDelay::new(), Repeatability::High)),
         Err(Error::Bus(ErrorKind::Other))
     );
-    i2c.done();
+    sensor.release().done();
 
     // Reading before the conversion finished is NACKed by the sensor.
     let no_ack = ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address);
-    let mut i2c = I2cMock::new(&[
+    let mut sensor = Sht4x::new(I2cMock::new(&[
         I2cTx::write(ADDRESS, vec![0xFD]),
         I2cTx::read(ADDRESS, vec![0; 6]).with_error(no_ack),
-    ]);
-    let mut sensor = Sht4x::new(i2c.clone());
+    ]));
     assert_eq!(
         block_on(sensor.measure_raw(&mut NoopDelay::new(), Repeatability::High)),
         Err(Error::Bus(no_ack))
     );
-    i2c.done();
+    sensor.release().done();
 }
 
 fn assert_send<T: Send>() {}

@@ -1,10 +1,11 @@
 # ull-sht4x
 
-`no_std` Rust driver for Sensirion SHT4x (SHT40) humidity and temperature
-sensors using `embedded-hal-async` 1.0 I2C traits.
+`no_std` Rust driver for Sensirion SHT4x (SHT40, SHT41, SHT43, SHT45) humidity
+and temperature sensors using `embedded-hal-async` 1.0 I2C traits.
 
-Written against the SHT4x datasheet, version 2 (July 2021). The default address
-is `0x44` (SHT40-AD1B); use `Address::ALTERNATE` for `0x45` (SHT40-BD1B).
+Written against the SHT4x datasheet. The default address is `0x44`
+(`SHT4x-AD1B` / `-AD1F`); use `Address::ALTERNATE` for `0x45`
+(`SHT4x-BD1B` / `-BD1F`) or `Address::CD1B` for `0x46` (`SHT4x-CD1B` / `-CD1F`).
 
 ## Features
 
@@ -16,6 +17,13 @@ is `0x44` (SHT40-AD1B); use `Address::ALTERNATE` for `0x45` (SHT40-BD1B).
 - Heater commands as a raw escape hatch only
 - `no_std`, async, optional `defmt`
 
+## Installation
+
+```toml
+[dependencies]
+ull-sht4x = "0.1.0"
+```
+
 ## Usage
 
 ```rust,no_run
@@ -25,7 +33,7 @@ use ull_sht4x::{FixedPointMeasurement, Repeatability, Sht4x};
 async fn read<I2C, D>(
     i2c: I2C,
     delay: &mut D,
-) -> Result<FixedPointMeasurement, ull_sht4x::Error<I2C::Error>>
+) -> ull_sht4x::Result<FixedPointMeasurement, I2C::Error>
 where
     I2C: I2c,
     D: DelayNs,
@@ -36,6 +44,9 @@ where
     Ok(raw.to_fixed_point())
 }
 ```
+
+For a blocking HAL bus, wrap it with `embassy_embedded_hal::adapter::BlockingAsync`
+and drive calls with `embassy_futures::block_on`.
 
 ## Optional Features
 
@@ -53,8 +64,9 @@ ull-sht4x = { version = "0.1.0", features = ["defmt"] }
   means the delay was skipped or the wiring is wrong.
 - Soft reset waits 1 ms. Power-up time after VDD reaches the POR level is up to
   1 ms; the driver does not wait for it.
-- Fixed-point conversion truncates. Relative humidity is cropped to 0..=100 %RH
-  as the datasheet recommends; the raw formula can return values outside that.
+- Fixed-point conversion floors fractional units. Relative humidity is cropped
+  to `0..=100 %RH` as the datasheet recommends; the raw formula can return
+  values outside that.
 - The heater is rated for a duty cycle below 5 % and draws up to about 75 mA at
   200 mW. `measure_with_heater_raw` waits for the pulse plus a high-precision
   measurement (about 0.12 s or 1.11 s) and does not limit how often you call it.
@@ -73,4 +85,3 @@ started:
 
 `serial_number` starts no conversion. The raw escape hatches leave sequencing
 to the caller.
-

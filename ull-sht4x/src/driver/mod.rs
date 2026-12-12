@@ -26,13 +26,13 @@ pub struct Sht4x<I2C> {
 impl<I2C> Sht4x<I2C> {
     /// Creates a driver using the default `0x44` address.
     #[must_use]
-    pub fn new(i2c: I2C) -> Self {
+    pub const fn new(i2c: I2C) -> Self {
         Self::with_address(i2c, Address::DEFAULT)
     }
 
     /// Creates a driver using the selected 7-bit address.
     #[must_use]
-    pub fn with_address(i2c: I2C, address: Address) -> Self {
+    pub const fn with_address(i2c: I2C, address: Address) -> Self {
         Self {
             i2c,
             address: address.as_u8(),
