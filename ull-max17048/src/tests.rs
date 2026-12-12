@@ -36,8 +36,12 @@ fn vcell_conversion_matches_78_125_uv_per_lsb() {
     // 3.7 V / 78.125 uV = 47360 = 0xB900 exactly.
     assert_eq!(vcell_microvolts(0xB900), 3_700_000);
     assert_eq!(vcell_microvolts(0), 0);
-    // 65535 * 78.125 uV = 5_119_921.875 uV, truncated.
+    // 65535 * 78.125 uV = 5_119_921.875 uV, floored.
     assert_eq!(vcell_microvolts(0xFFFF), 5_119_921);
+    for raw in 0..=u16::MAX {
+        let expected = ((u64::from(raw) * 78_125) / 1000) as u32;
+        assert_eq!(vcell_microvolts(raw), expected);
+    }
 }
 
 #[test]
@@ -135,7 +139,8 @@ fn low_soc_threshold_limits() {
 
 #[test]
 fn config_decoding() {
-    let config = Config(Config::RESET_VALUE);
+    let config = Config::default();
+    assert_eq!(config, Config(Config::RESET_VALUE));
     assert_eq!(config.rcomp(), 0x97);
     assert_eq!(config.low_soc_threshold_percent(), 4);
     assert!(!config.alert());
@@ -173,23 +178,49 @@ fn voltage_alert_encodes_20mv_units() {
 
 #[test]
 fn voltage_alert_truncates_and_limits() {
-    let mut gauge = Max17048::new(I2cMock::new(&[reg_write(0x14, 0x96FF)]));
+    assert_eq!(VoltageAlert::default(), VoltageAlert::DISABLED);
+
+    let mut gauge = Max17048::new(I2cMock::new(&[
+        reg_write(0x14, 0x96FF),
+        reg_write(0x14, 0xFF00),
+    ]));
     block_on(gauge.set_voltage_alert(VoltageAlert {
         min_mv: 3019,
         max_mv: 5100,
     }))
     .unwrap();
+    block_on(gauge.set_voltage_alert(VoltageAlert {
+        min_mv: 5100,
+        max_mv: 0,
+    }))
+    .unwrap();
     gauge.release().done();
 
-    let mut gauge = Max17048::new(I2cMock::new(&[]));
-    assert_eq!(
-        block_on(gauge.set_voltage_alert(VoltageAlert {
+    for bad in [
+        VoltageAlert {
             min_mv: 0,
-            max_mv: 5120
-        })),
-        Err(Error::InvalidThreshold)
-    );
-    gauge.release().done();
+            max_mv: 5101,
+        },
+        VoltageAlert {
+            min_mv: 5101,
+            max_mv: 5100,
+        },
+        VoltageAlert {
+            min_mv: 0,
+            max_mv: 5119,
+        },
+        VoltageAlert {
+            min_mv: 0,
+            max_mv: 5120,
+        },
+    ] {
+        let mut gauge = Max17048::new(I2cMock::new(&[]));
+        assert_eq!(
+            block_on(gauge.set_voltage_alert(bad)),
+            Err(Error::InvalidThreshold)
+        );
+        gauge.release().done();
+    }
 }
 
 #[test]
@@ -361,13 +392,14 @@ fn hibernate_status_reads_mode_hibstat() {
 }
 
 #[test]
-fn sleep_sets_ensleep_then_config_sleep_and_wake_clears_it() {
+fn sleep_sets_ensleep_then_config_sleep_and_wake_clears_both() {
     let mut gauge = Max17048::new(I2cMock::new(&[
         reg_write(0x06, 0x2000),
         reg_read(0x0C, 0x971C),
         reg_write(0x0C, 0x979C),
         reg_read(0x0C, 0x979C),
         reg_write(0x0C, 0x971C),
+        reg_write(0x06, 0x0000),
     ]));
 
     block_on(gauge.enter_sleep()).unwrap();

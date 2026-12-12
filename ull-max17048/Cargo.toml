@@ -7,6 +7,12 @@ license.workspace = true
 repository.workspace = true
 readme = "README.md"
 rust-version = "1.85"
+keywords = ["embedded-hal-driver", "no-std", "async", "i2c", "max17048"]
+categories = ["embedded", "hardware-support", "no-std", "asynchronous"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true

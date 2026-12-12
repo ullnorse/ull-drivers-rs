@@ -5,14 +5,13 @@
 /// Address" section (p. 16). Fixed, no address pins.
 const DEFAULT_ADDRESS: u8 = 0x36;
 
-/// VCELL LSb = 78.125 uV per cell, Table 2 (p. 10).
-const VCELL_NANOVOLTS_PER_LSB: u64 = 78_125;
 /// SOC LSb = 1 %/256, Table 2 (p. 10).
 const SOC_LSB_DIVISOR: u32 = 256;
 /// CRATE LSb = 0.208 %/hr, Table 2 (p. 10) and CRATE section (p. 13).
 const CRATE_MILLI_PERCENT_PER_LSB: i32 = 208;
 /// VALRT LSb = 20 mV, VALRT section and Figure 11 (p. 13).
 const VALRT_MV_PER_LSB: u16 = 20;
+const VALRT_MAX_MV: u16 = 255 * VALRT_MV_PER_LSB;
 
 // STATUS register (0x1A) bits as seen in the 16-bit word (MSB first), Figure 13
 // (p. 14): MSB = X, EnVR, SC, HD, VR, VL, VH, RI; LSB is all X (don't care).
@@ -39,7 +38,7 @@ pub(crate) const CONFIG_ATHD_MASK: u16 = 0x1F;
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 /// MAX17048 I2C address. The part has a single fixed address.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Address(u8);
 
@@ -71,8 +70,9 @@ impl Default for Address {
 }
 
 /// Driver errors.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Error<BusError> {
     /// Bus error from the HAL.
     Bus(BusError),
@@ -104,17 +104,27 @@ where
     }
 }
 
-/// VCELL register value to microvolts: `raw * 78.125 uV` (Table 2, p. 10).
+/// VCELL register value to microvolts: `floor(raw * 78.125)` uV (Table 2, p. 10).
 ///
-/// The datasheet gives a 16-bit LSb and does not say how many low bits are
-/// populated; this uses the register as a plain 16-bit value. Truncated.
+/// The datasheet gives a 16-bit LSb (`78.125 uV = 625 / 8 uV`) and does not say
+/// how many low bits are populated; this uses the register as a plain 16-bit
+/// value, floored to whole microvolts.
+///
+/// # Examples
+///
+/// ```
+/// use ull_max17048::vcell_microvolts;
+///
+/// assert_eq!(vcell_microvolts(0xB900), 3_700_000);
+/// assert_eq!(vcell_microvolts(0xFFFF), 5_119_921);
+/// ```
 #[must_use]
 pub const fn vcell_microvolts(raw: u16) -> u32 {
-    ((raw as u64 * VCELL_NANOVOLTS_PER_LSB) / 1000) as u32
+    ((raw as u32) * 625) >> 3
 }
 
 /// SOC register value to hundredths of a percent: `raw / 256 %` (Table 2,
-/// p. 10). `5000` means `50.00 %`. Truncated.
+/// p. 10). `5000` means `50.00 %`. Floored.
 #[must_use]
 pub const fn soc_hundredths(raw: u16) -> u16 {
     ((raw as u32 * 100) / SOC_LSB_DIVISOR) as u16
@@ -128,7 +138,7 @@ pub const fn charge_rate_milli_percent_per_hour(raw: i16) -> i32 {
 }
 
 /// STATUS register (0x1A), Figure 13 (p. 14).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Status(pub u16);
 
@@ -183,7 +193,7 @@ impl Status {
 }
 
 /// CONFIG register (0x0C), Figure 10 (p. 12).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config(pub u16);
 
@@ -222,15 +232,28 @@ impl Config {
     }
 }
 
-/// Voltage alert window (VALRT, 0x14). The ALRT pin asserts while VCELL is
-/// above `max_mv` or below `min_mv`. Resolution is 20 mV; values are
-/// truncated to a multiple of 20 mV.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+impl Default for Config {
+    fn default() -> Self {
+        Self(Self::RESET_VALUE)
+    }
+}
+
+/// Voltage alert window (VALRT, 0x14).
+///
+/// The ALRT pin asserts while `VCELL > VALRT.MAX` or `VCELL < VALRT.MIN`
+/// (datasheet p. 13). Each threshold has a valid range of `0..=5100` mV at
+/// 20 mV resolution (values within `0..=5100` are floored to a multiple of
+/// 20 mV; values above `5100` mV are rejected with [`Error::InvalidThreshold`]).
+///
+/// If `min_mv > max_mv` (after 20 mV flooring), the windows overlap and every
+/// cell voltage is either below `VALRT.MIN` or above `VALRT.MAX`, so the IC
+/// alerts continuously; the driver allows this without error.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct VoltageAlert {
-    /// Alert below this cell voltage in millivolts. `0` never alerts low.
+    /// Alert below this cell voltage in millivolts (`0..=5100`). `0` never alerts low.
     pub min_mv: u16,
-    /// Alert above this cell voltage in millivolts. `5100` never alerts high.
+    /// Alert above this cell voltage in millivolts (`0..=5100`). `5100` never alerts high.
     pub max_mv: u16,
 }
 
@@ -238,17 +261,16 @@ impl VoltageAlert {
     /// Power-on value `0x00FF`: min 0 V, max 5.1 V, i.e. no voltage alerts.
     pub const DISABLED: Self = Self {
         min_mv: 0,
-        max_mv: 255 * VALRT_MV_PER_LSB,
+        max_mv: VALRT_MAX_MV,
     };
 
     pub(crate) const fn to_register(self) -> Option<u16> {
+        if self.min_mv > VALRT_MAX_MV || self.max_mv > VALRT_MAX_MV {
+            return None;
+        }
         let min = self.min_mv / VALRT_MV_PER_LSB;
         let max = self.max_mv / VALRT_MV_PER_LSB;
-        if min > 0xFF || max > 0xFF {
-            None
-        } else {
-            Some((min << 8) | max)
-        }
+        Some((min << 8) | max)
     }
 
     pub(crate) const fn from_register(raw: u16) -> Self {
@@ -256,5 +278,11 @@ impl VoltageAlert {
             min_mv: (raw >> 8) * VALRT_MV_PER_LSB,
             max_mv: (raw & 0xFF) * VALRT_MV_PER_LSB,
         }
+    }
+}
+
+impl Default for VoltageAlert {
+    fn default() -> Self {
+        Self::DISABLED
     }
 }

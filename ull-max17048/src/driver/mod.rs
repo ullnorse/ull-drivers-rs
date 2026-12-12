@@ -42,13 +42,13 @@ pub struct Max17048<I2C> {
 impl<I2C> Max17048<I2C> {
     /// Creates a driver using the fixed `0x36` address.
     #[must_use]
-    pub fn new(i2c: I2C) -> Self {
+    pub const fn new(i2c: I2C) -> Self {
         Self::with_address(i2c, Address::DEFAULT)
     }
 
     /// Creates a driver using the selected 7-bit address.
     #[must_use]
-    pub fn with_address(i2c: I2C, address: Address) -> Self {
+    pub const fn with_address(i2c: I2C, address: Address) -> Self {
         Self {
             i2c,
             address: address.as_u8(),

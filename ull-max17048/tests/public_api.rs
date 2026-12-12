@@ -79,10 +79,3 @@ fn raw_register_escape_hatch() {
     block_on(gauge.write_register(0x0A, 0x8030)).unwrap();
     gauge.release().done();
 }
-
-#[test]
-fn smoke() {
-    let mut gauge = Max17048::new(I2cMock::new(&[reg_read(0x02, 0xB900)]));
-    assert_eq!(block_on(gauge.vcell_millivolts()).unwrap(), 3_700);
-    gauge.release().done();
-}

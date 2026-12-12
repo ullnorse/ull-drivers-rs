@@ -16,14 +16,20 @@ The address is fixed at `0x36`. Written against the MAX17048/MAX17049 datasheet.
 - Raw 16-bit register read/write
 - `no_std`, async, optional `defmt`
 
+## Installation
+
+```toml
+[dependencies]
+ull-max17048 = "0.1.0"
+```
+
 ## Usage
 
 ```rust,no_run
+use embedded_hal_async::i2c::I2c;
 use ull_max17048::{Max17048, VoltageAlert};
 
-async fn setup<I2C: embedded_hal_async::i2c::I2c>(
-    i2c: I2C,
-) -> Result<u16, ull_max17048::Error<I2C::Error>> {
+async fn setup<I2C: I2c>(i2c: I2C) -> ull_max17048::Result<u16, I2C::Error> {
     let mut gauge = Max17048::new(i2c);
     gauge.set_low_soc_threshold(10).await?;
     gauge.set_voltage_alert(VoltageAlert { min_mv: 3300, max_mv: 4300 }).await?;
@@ -36,7 +42,7 @@ Before deep sleep, deassert the ALRT pin:
 ```rust,no_run
 async fn before_sleep<I2C: embedded_hal_async::i2c::I2c>(
     gauge: &mut ull_max17048::Max17048<I2C>,
-) -> Result<(), ull_max17048::Error<I2C::Error>> {
+) -> ull_max17048::Result<(), I2C::Error> {
     let pending = gauge.clear_alert().await?;
     if pending.soc_low() {
         // remember that the battery was low
@@ -44,6 +50,9 @@ async fn before_sleep<I2C: embedded_hal_async::i2c::I2c>(
     Ok(())
 }
 ```
+
+For a blocking HAL bus, wrap it with `embassy_embedded_hal::adapter::BlockingAsync`
+and drive calls with `embassy_futures::block_on`.
 
 ## Optional Features
 
@@ -73,8 +82,9 @@ ull-max17048 = { version = "0.1.0", features = ["defmt"] }
   are ignored by the IC.
 - Sleep mode halts the gauge (no self-discharge tracking) and does not clear
   alerts. Only `CONFIG.SLEEP = 0` wakes it. `MODE.EnSleep` also lets the IC
-  sleep when SDA and SCL stay low for 2.5 s, so keep EnSleep clear if the MCU
-  may hold the bus low while it deep-sleeps.
+  sleep when SDA and SCL stay low for 2.5 s; `wake` clears `CONFIG.SLEEP` and
+  then writes `MODE = 0x0000` to clear `MODE.EnSleep` so the IC will not
+  re-enter sleep if the MCU holds the bus low during deep sleep.
 - `VCELL` is converted as a plain 16-bit value at 78.125 uV per LSb, `CRATE` as a
   signed 16-bit value at 0.208 %/hr per LSb (the datasheet does not spell out
   the sign encoding).
@@ -90,7 +100,8 @@ can only leave a multi-step sequence half done:
 | Method | Dropped between steps |
 |---|---|
 | `clear_alert` | STATUS flags cleared, `CONFIG.ALRT` still set (ALRT stays low); call it again |
-| `enter_sleep` | `MODE.EnSleep` set, `CONFIG.SLEEP` not set; call it again |
+| `enter_sleep` | `MODE.EnSleep` set, `CONFIG.SLEEP` not set; call it again (or `wake` to clear `MODE.EnSleep`) |
+| `wake` | `CONFIG.SLEEP` cleared (IC awake), `MODE.EnSleep` still set; call it again |
 
 Every other method is a single transfer, or a read followed by one write that
 has not happened yet when the call is dropped. The raw escape hatches leave

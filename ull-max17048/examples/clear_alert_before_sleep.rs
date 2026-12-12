@@ -1,9 +1,12 @@
+//! HAL-agnostic compile-checked alert configuration and clear-before-sleep example.
+
+use embedded_hal_async::i2c::I2c;
 use ull_max17048::{Max17048, VoltageAlert};
 
 #[allow(dead_code)]
-async fn configure_and_clear<I2C>(i2c: I2C) -> Result<(), ull_max17048::Error<I2C::Error>>
+async fn configure_and_clear<I2C>(i2c: I2C) -> ull_max17048::Result<(), I2C::Error>
 where
-    I2C: embedded_hal_async::i2c::I2c,
+    I2C: I2c,
 {
     let mut gauge = Max17048::new(i2c);
     gauge.set_low_soc_threshold(10).await?;
