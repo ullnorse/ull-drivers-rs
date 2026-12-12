@@ -33,17 +33,34 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check --all
 
-      - name: Run clippy
+      - name: Run clippy (all features)
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
-      - name: Run unit tests
-        run: cargo test --locked --all-targets --all-features
+      - name: Run clippy (no default features)
+        run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
 
-      - name: Run doctests
+      - name: Check API doc and debug lints
+        run: cargo clippy --locked --workspace --all-features --lib -- -D missing_docs -D missing_debug_implementations -D clippy::missing_errors_doc
+
+      - name: Run unit tests (all features)
+        run: cargo test --locked --workspace --all-targets --all-features
+
+      - name: Run unit tests (no default features)
+        run: cargo test --locked --workspace --all-targets --no-default-features
+
+      - name: Run doctests (all features)
         run: cargo test --locked --workspace --doc --all-features
 
-      - name: Build docs without warnings
+      - name: Run doctests (no default features)
+        run: cargo test --locked --workspace --doc --no-default-features
+
+      - name: Build docs without warnings (all features)
         run: cargo doc --locked --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Build docs without warnings (no default features)
+        run: cargo doc --locked --workspace --no-deps --no-default-features
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -78,10 +95,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install pinned toolchain
+      - name: Install pinned toolchain with embedded target
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.85.0
+          targets: riscv32imac-unknown-none-elf
 
       - name: Install cargo-hack
         uses: taiki-e/install-action@cargo-hack
@@ -92,14 +110,8 @@ jobs:
       # No --locked here: --no-dev-deps strips dev-dependencies from every
       # manifest while it runs, so Cargo.lock looks stale to cargo. Versions
       # still come from Cargo.lock; cargo-hack restores the manifests after.
-      - name: Check ull-sht3x feature matrix
-        run: cargo hack check -p ull-sht3x --feature-powerset --no-dev-deps
+      - name: Check workspace feature powerset (host)
+        run: cargo hack check --workspace --feature-powerset --no-dev-deps
 
-      - name: Check ull-gc9a01 feature matrix
-        run: cargo hack check -p ull-gc9a01 --feature-powerset --no-dev-deps
-
-      - name: Check ull-ssd1306 feature matrix
-        run: cargo hack check -p ull-ssd1306 --feature-powerset --no-dev-deps
-
-      - name: Check ull-max30101 feature matrix
-        run: cargo hack check -p ull-max30101 --feature-powerset --no-dev-deps
+      - name: Check workspace feature powerset (riscv32imac-unknown-none-elf)
+        run: cargo hack check --workspace --feature-powerset --no-dev-deps --target riscv32imac-unknown-none-elf
