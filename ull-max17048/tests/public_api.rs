@@ -1,3 +1,5 @@
+//! Public API smoke tests for `ull-max17048`.
+
 use embassy_futures::block_on;
 use embedded_hal_mock::eh1::i2c::{Mock as I2cMock, Transaction as I2cTx};
 use ull_max17048::{Address, Error, Max17048, VoltageAlert};

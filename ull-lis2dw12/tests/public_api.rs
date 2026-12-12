@@ -1,3 +1,5 @@
+//! Public API smoke tests for `ull-lis2dw12`.
+
 use embassy_futures::block_on;
 use embedded_hal_async::i2c::ErrorKind;
 use embedded_hal_mock::eh1::delay::{CheckedDelay, Transaction as DelayTx};

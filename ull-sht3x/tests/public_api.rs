@@ -1,3 +1,5 @@
+//! Public API smoke tests for `ull-sht3x`.
+
 use embassy_futures::block_on;
 use embedded_hal_async::i2c::{ErrorKind, NoAcknowledgeSource};
 use embedded_hal_mock::eh1::delay::{CheckedDelay, Transaction as DelayTx};
