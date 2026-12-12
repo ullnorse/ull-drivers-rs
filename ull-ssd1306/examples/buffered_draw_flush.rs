@@ -1,3 +1,4 @@
+//! HAL-agnostic compile-checked buffered drawing and full-frame flush example.
 #![allow(dead_code)]
 
 use embedded_hal_async::i2c::{I2c, SevenBitAddress};

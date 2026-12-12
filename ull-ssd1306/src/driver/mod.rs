@@ -14,8 +14,13 @@ use crate::types::{
 const CONTROL_COMMAND: u8 = 0x00;
 const CONTROL_DATA: u8 = 0x40;
 
+pub(super) mod scroll_private {
+    pub trait RawWritableScroll {}
+}
+
 /// Error returned when a scroll state transition fails.
 #[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct StateChangeError<DRIVER, BusError> {
     driver: DRIVER,
     error: Error<BusError>,
@@ -69,28 +74,47 @@ type StateChangeResult<NEXT, CURRENT, BusError> =
     core::result::Result<NEXT, StateChangeError<CURRENT, BusError>>;
 
 /// Marker type for the raw command mode.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RawMode;
 
 /// Marker type for inactive hardware scrolling.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ScrollInactive;
 
+impl scroll_private::RawWritableScroll for ScrollInactive {}
+
 /// Marker type for active hardware scrolling.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ScrollActive;
 
 /// Marker type for a stopped scroll that still requires GDDRAM to be rewritten.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ScrollRestoreRequired;
 
+impl scroll_private::RawWritableScroll for ScrollRestoreRequired {}
+
 /// Marker type for the buffered graphics mode.
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct BufferedGraphicsMode<SIZE>
 where
     SIZE: DisplaySize,
 {
     buffer: SIZE::Buffer,
+}
+
+impl<SIZE> core::fmt::Debug for BufferedGraphicsMode<SIZE>
+where
+    SIZE: DisplaySize,
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BufferedGraphicsMode")
+            .field("buffer_len", &self.buffer.as_ref().len())
+            .finish()
+    }
 }
 
 impl<SIZE> Default for BufferedGraphicsMode<SIZE>
@@ -99,7 +123,7 @@ where
 {
     fn default() -> Self {
         Self {
-            buffer: <SIZE as private::DisplaySizePrivate>::make_buffer(),
+            buffer: <SIZE as private::Sealed>::make_buffer(),
         }
     }
 }
@@ -128,25 +152,25 @@ where
 {
     /// Creates a new SSD1306 driver in raw command mode using the default `0x3C` address.
     #[must_use]
-    pub fn new(i2c: DI, size: SIZE, rotation: Rotation) -> Self {
+    pub const fn new(i2c: DI, size: SIZE, rotation: Rotation) -> Self {
         Self::with_address(i2c, size, rotation, Address::DEFAULT)
     }
 
     /// Creates a new SSD1306 driver in raw command mode using the selected address.
     #[must_use]
-    pub fn with_address(i2c: DI, size: SIZE, rotation: Rotation, address: Address) -> Self {
-        Self::with_address_and_orientation(i2c, size, rotation.into(), address)
+    pub const fn with_address(i2c: DI, size: SIZE, rotation: Rotation, address: Address) -> Self {
+        Self::with_address_and_orientation(i2c, size, Orientation::from_rotation(rotation), address)
     }
 
     /// Creates a new SSD1306 driver in raw command mode with a fully specified orientation.
     #[must_use]
-    pub fn new_with_orientation(i2c: DI, size: SIZE, orientation: Orientation) -> Self {
+    pub const fn new_with_orientation(i2c: DI, size: SIZE, orientation: Orientation) -> Self {
         Self::with_address_and_orientation(i2c, size, orientation, Address::DEFAULT)
     }
 
     /// Creates a new SSD1306 driver in raw command mode with a selected address and orientation.
     #[must_use]
-    pub fn with_address_and_orientation(
+    pub const fn with_address_and_orientation(
         i2c: DI,
         size: SIZE,
         orientation: Orientation,
@@ -159,7 +183,7 @@ where
             mode: RawMode,
             config: Config {
                 orientation,
-                ..Config::default()
+                ..Config::DEFAULT
             },
             _size: PhantomData,
             _scroll: PhantomData,
@@ -204,7 +228,7 @@ where
         self.mode.buffer.as_mut().fill(0);
     }
 
-    /// Sets one pixel in the local framebuffer.
+    /// Sets one pixel in the local framebuffer. Out-of-bounds coordinates are ignored.
     pub fn set_pixel(&mut self, x: u32, y: u32, on: bool) {
         let width = u32::from(SIZE::WIDTH);
         let height = u32::from(SIZE::HEIGHT);
@@ -238,6 +262,14 @@ where
 }
 
 impl<DI, SIZE, MODE, SCROLL> Ssd1306<DI, SIZE, MODE, SCROLL> {
+    /// Returns the active driver configuration, including orientation, power
+    /// source, and contrast updates made via `init_with_config`,
+    /// `set_orientation`, or `set_contrast`.
+    #[must_use]
+    pub const fn config(&self) -> Config {
+        self.config
+    }
+
     /// Returns the configured orientation.
     #[must_use]
     pub const fn orientation(&self) -> Orientation {
@@ -291,10 +323,11 @@ where
     }
 }
 
-impl<DI, SIZE, MODE> Ssd1306<DI, SIZE, MODE, ScrollRestoreRequired> {
-    /// Marks scroll restoration complete after application code has rewritten GDDRAM.
+impl<DI, SIZE> Ssd1306<DI, SIZE, RawMode, ScrollRestoreRequired> {
+    /// Marks scroll restoration complete after raw-mode application code has
+    /// rewritten GDDRAM via `write_commands` / `write_data`.
     #[must_use]
-    pub fn finish_scroll_rewrite(self) -> Ssd1306<DI, SIZE, MODE, ScrollInactive> {
+    pub fn finish_scroll_rewrite(self) -> Ssd1306<DI, SIZE, RawMode, ScrollInactive> {
         self.into_scroll_state()
     }
 }
@@ -341,11 +374,15 @@ impl DrawArea {
         })
     }
 
-    const fn commands(self) -> [u8; 6] {
+    /// Horizontal addressing mode (`0x20, 0x00`) plus column (`0x21`) and page
+    /// (`0x22`) bounds in a single 8-byte command frame.
+    const fn addressing_commands(self, column_offset: u8) -> [u8; 8] {
         [
+            0x20,
+            0x00,
             0x21,
-            self.start_column,
-            self.end_column,
+            self.start_column + column_offset,
+            self.end_column + column_offset,
             0x22,
             self.start_page,
             self.end_page,
@@ -374,7 +411,20 @@ impl DrawArea {
     }
 }
 
-fn init_prefix<SIZE>(config: Config) -> [u8; 12]
+const fn column_offset<SIZE>(segment_remap: SegmentRemap) -> u8
+where
+    SIZE: DisplaySize,
+{
+    match segment_remap {
+        SegmentRemap::Normal => 0,
+        // SSD1306 has 128 segment outputs (SEG0..=SEG127). Under Remapped
+        // (0xA1), column 0 maps to SEG127, so narrower panels wired to
+        // SEG0..=SEG[WIDTH-1] require a 128 - WIDTH column offset (32 on 96x16).
+        SegmentRemap::Remapped => 128 - SIZE::WIDTH,
+    }
+}
+
+const fn init_prefix<SIZE>(config: Config) -> [u8; 12]
 where
     SIZE: DisplaySize,
 {
@@ -383,7 +433,7 @@ where
         0xD5,
         0x80,
         0xA8,
-        <SIZE as private::DisplaySizePrivate>::multiplex(),
+        <SIZE as private::Sealed>::MULTIPLEX,
         0xD3,
         0x00,
         0x40,
@@ -394,13 +444,13 @@ where
     ]
 }
 
-fn init_suffix<SIZE>(config: Config) -> [u8; 15]
+const fn init_suffix<SIZE>(config: Config) -> [u8; 15]
 where
     SIZE: DisplaySize,
 {
     [
         0xDA,
-        <SIZE as private::DisplaySizePrivate>::com_pins(),
+        <SIZE as private::Sealed>::COM_PINS,
         0x81,
         config.contrast,
         0xD9,
@@ -408,6 +458,8 @@ where
         0xA3,
         0x00,
         SIZE::HEIGHT,
+        // VCOMH deselect level: 0x40 is the common module init setting across
+        // standard 128x64/128x32/96x16 OLED breakouts.
         0xDB,
         0x40,
         0xA4,

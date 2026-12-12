@@ -6,16 +6,22 @@ description = "no_std embedded-hal-async 1.0 SSD1306 display driver with optiona
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-rust-version = "1.85"
+rust-version.workspace = true
+keywords = ["embedded-hal-driver", "no-std", "async", "i2c", "ssd1306"]
+categories = ["embedded", "hardware-support", "no-std", "asynchronous"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
 
 [dependencies]
-defmt = { version = "1.0", optional = true }
-embedded-graphics-core = { version = "0.4", optional = true }
-embedded-hal = "1.0.0"
-embedded-hal-async = "1.0.0"
+defmt = { workspace = true, optional = true }
+embedded-graphics-core = { workspace = true, optional = true }
+embedded-hal.workspace = true
+embedded-hal-async.workspace = true
 
 [features]
 default = []
@@ -23,5 +29,5 @@ defmt = ["dep:defmt"]
 graphics = ["dep:embedded-graphics-core"]
 
 [dev-dependencies]
-embedded-hal-mock = { version = "0.11.1", default-features = false, features = ["eh1", "embedded-hal-async"] }
-embassy-futures = "0.1.2"
+embassy-futures.workspace = true
+embedded-hal-mock.workspace = true

@@ -1,3 +1,5 @@
+//! Public API smoke tests for `ull-ssd1306`.
+
 use embassy_futures::block_on;
 use embedded_hal_mock::eh1::{
     delay::{CheckedDelay, Transaction as DelayTx},
@@ -44,8 +46,7 @@ fn buffered_flow_supports_init_draw_and_partial_flush() {
                         0xA6, 0x2E, 0xAF,
                     ],
                 ),
-                frame(a, 0x00, &[0x20, 0x00]),
-                frame(a, 0x00, &[0x21, 0x01, 0x02, 0x22, 0x01, 0x01]),
+                frame(a, 0x00, &[0x20, 0x00, 0x21, 0x01, 0x02, 0x22, 0x01, 0x01]),
                 frame(a, 0x40, &[0x02, 0x02]),
             ]),
             DisplaySize128x32,
@@ -87,8 +88,11 @@ fn scroll_restore_flow_rewrites_buffer_from_outside_the_crate() {
                 frame(0x3C, 0x00, &[0x27, 0x00, 0x00, 0x06, 0x03, 0x00, 0xFF]),
                 frame(0x3C, 0x00, &[0x2F]),
                 frame(0x3C, 0x00, &[0x2E]),
-                frame(0x3C, 0x00, &[0x20, 0x00]),
-                frame(0x3C, 0x00, &[0x21, 0x00, 0x7F, 0x22, 0x00, 0x03]),
+                frame(
+                    0x3C,
+                    0x00,
+                    &[0x20, 0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x03],
+                ),
                 frame(0x3C, 0x40, &framebuffer),
             ]),
             DisplaySize128x32,
@@ -139,8 +143,11 @@ fn buffered_mode_smoke_test() {
                         0xA6, 0x2E, 0xAF,
                     ],
                 ),
-                frame(0x3C, 0x00, &[0x20, 0x00]),
-                frame(0x3C, 0x00, &[0x21, 0x00, 0x7F, 0x22, 0x00, 0x03]),
+                frame(
+                    0x3C,
+                    0x00,
+                    &[0x20, 0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x03],
+                ),
                 frame(0x3C, 0x40, &framebuffer),
             ]),
             DisplaySize128x32,

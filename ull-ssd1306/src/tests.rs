@@ -88,12 +88,12 @@ fn init_frames(
     ]
 }
 
-/// The window frames that precede a framebuffer upload.
+/// The combined addressing command frame that precedes a framebuffer upload.
 fn window(address: u8, cols: (u8, u8), pages: (u8, u8)) -> Vec<Vec<I2cTx>> {
-    std::vec![
-        cmd_at(address, &[0x20, 0x00]),
-        cmd_at(address, &[0x21, cols.0, cols.1, 0x22, pages.0, pages.1]),
-    ]
+    std::vec![cmd_at(
+        address,
+        &[0x20, 0x00, 0x21, cols.0, cols.1, 0x22, pages.0, pages.1],
+    )]
 }
 
 /// Fails bus call number `fail_at` (0-based) with `ErrorKind::Other` without consulting the
@@ -782,105 +782,148 @@ fn raw_mode_exposes_direct_command_and_data_writes() {
 }
 
 #[test]
-fn flush_sets_addressing_then_sends_framebuffer() {
+fn raw_mode_scroll_restore_allows_raw_writes_before_finish_scroll_rewrite() {
     block_on(async {
-        let mut framebuffer = std::vec![0u8; 512];
-        framebuffer[0] = 0xAA;
-        framebuffer[1] = 0x55;
-        let mut expected = window(ADDR, (0x00, 0x7F), (0x00, 0x03));
-        expected.push(data(&framebuffer));
-        let mut display = Ssd1306::new(bus(&expected), DisplaySize128x32, Rotation::Rotate0)
-            .into_buffered_graphics_mode();
-        display.buffer_mut()[0] = 0xAA;
-        display.buffer_mut()[1] = 0x55;
-
-        display.flush().await.unwrap();
-        display.release().done();
-    })
-}
-
-#[test]
-fn init_with_reset_async_pulses_reset_pin_before_commands() {
-    block_on(async {
-        let mut display = Ssd1306::new(
-            bus(&init_frames(
-                ADDR,
-                0x3F,
-                0x12,
-                [0xA0, 0xC0],
-                0x7F,
-                false,
-                0x40,
-            )),
+        let display = Ssd1306::new(
+            bus(&[
+                cmd(&[0x2F]),
+                cmd(&[0x2E]),
+                cmd(&[0xAE]),
+                cmd(&[0x20, 0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x07]),
+                data(&[0xAA, 0x55]),
+                cmd(&[0xAF]),
+            ]),
             DisplaySize128x64,
             Rotation::Rotate0,
         );
-        let mut reset = reset_pin(&[PinTx::set(State::Low), PinTx::set(State::High)]);
-        let mut delay = CheckedDelay::new(&[DelayTx::delay_us(3), DelayTx::delay_us(3)]);
 
+        let display = display.start_scroll().await.unwrap();
+        let mut display = display.stop_scroll().await.unwrap();
+        display.write_command(0xAE).await.unwrap();
         display
-            .init_with_reset(&mut reset, &mut delay)
+            .write_commands(&[0x20, 0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x07])
             .await
             .unwrap();
+        display.write_data(&[0xAA, 0x55]).await.unwrap();
+        let mut display = display.finish_scroll_rewrite();
+        display.write_command(0xAF).await.unwrap();
+
         display.release().done();
-        reset.done();
-        delay.done();
     })
 }
 
 #[test]
-fn set_orientation_async_failure_preserves_previous_orientation() {
+fn display_size_96x16_offsets_columns_by_32_when_segment_remapped() {
     block_on(async {
-        let mut display = Ssd1306::new(FailAt::new(0, &[]), DisplaySize128x64, Rotation::Rotate0);
+        let payload = std::vec![0xCCu8; 192];
 
-        assert_eq!(display.orientation(), Orientation::ROTATE_0);
+        // Rotate0 (SegmentRemap::Normal): columns 0..=95 (0x00..=0x5F).
+        let mut expected_rot0 = window(ADDR, (0, 95), (0, 1));
+        expected_rot0.push(data(&payload));
+        let mut display = Ssd1306::new(bus(&expected_rot0), DisplaySize96x16, Rotation::Rotate0)
+            .into_buffered_graphics_mode();
+        display.buffer_mut().fill(0xCC);
+        display.flush().await.unwrap();
+        display.release().done();
 
-        let result = display.set_orientation(Orientation::ROTATE_180).await;
+        // Rotate180 (SegmentRemap::Remapped): columns 32..=127 (0x20..=0x7F),
+        // plus partial flush of logical columns 10..=14 -> controller 42..=46.
+        let mut expected_rot180 = window(ADDR, (32, 127), (0, 1));
+        expected_rot180.push(data(&payload));
+        expected_rot180.extend(window(ADDR, (42, 46), (0, 0)));
+        expected_rot180.push(data(&[1, 2, 3, 4, 5]));
 
-        assert_eq!(result, Err(Error::Bus(ErrorKind::Other)));
-        assert_eq!(display.orientation(), Orientation::ROTATE_0);
-        assert_eq!(display.rotation(), Some(Rotation::Rotate0));
-        display.release().inner.done();
+        let mut display =
+            Ssd1306::new(bus(&expected_rot180), DisplaySize96x16, Rotation::Rotate180)
+                .into_buffered_graphics_mode();
+        display.buffer_mut().fill(0xCC);
+        display.flush().await.unwrap();
+        display.buffer_mut()[10..15].copy_from_slice(&[1, 2, 3, 4, 5]);
+        display.flush_area(10, 0, 5, 8).await.unwrap();
+        display.release().done();
     })
 }
 
 #[test]
-fn init_with_config_async_failure_preserves_previous_config() {
+fn config_tracks_contrast_and_init_reuses_stored_config() {
     block_on(async {
-        let frames = init_frames(ADDR, 0x3F, 0x12, [0xA1, 0xC8], 0xCF, true, 0x40);
-        let mut display = Ssd1306::new(
-            FailAt::new(2, &frames[..2]),
-            DisplaySize128x64,
-            Rotation::Rotate0,
+        let custom = Config {
+            orientation: Orientation::ROTATE_180,
+            power_source: PowerSource::External,
+            contrast: 0xCF,
+        };
+        let mut expected = init_frames(ADDR, 0x3F, 0x12, [0xA1, 0xC8], 0xCF, true, 0x40);
+        expected.push(cmd(&[0x81, 0x90]));
+        expected.extend(init_frames(
+            ADDR,
+            0x3F,
+            0x12,
+            [0xA1, 0xC8],
+            0x90,
+            true,
+            0x40,
+        ));
+
+        let mut display = Ssd1306::new(bus(&expected), DisplaySize128x64, Rotation::Rotate0);
+        assert_eq!(display.config(), Config::DEFAULT);
+
+        display.init_with_config(custom).await.unwrap();
+        assert_eq!(display.config(), custom);
+
+        display.set_contrast(0x90).await.unwrap();
+        assert_eq!(display.config().contrast, 0x90);
+
+        display.init().await.unwrap();
+        assert_eq!(
+            display.config(),
+            Config {
+                contrast: 0x90,
+                ..custom
+            }
         );
+        display.release().done();
 
-        let initial_orientation = display.orientation();
-        assert_eq!(initial_orientation, Orientation::ROTATE_0);
-        assert_eq!(display.rotation(), Some(Rotation::Rotate0));
-
-        let result = display
-            .init_with_config(Config {
-                orientation: Orientation::ROTATE_180,
-                power_source: PowerSource::External,
-                contrast: 0xCF,
-            })
-            .await;
-
-        assert_eq!(result, Err(Error::Bus(ErrorKind::Other)));
-        assert_eq!(display.orientation(), initial_orientation);
-        assert_eq!(display.rotation(), Some(Rotation::Rotate0));
-
-        let mut failing = display.release();
-        assert_eq!(failing.calls, 3);
-        failing.inner.done();
+        // Failed set_contrast leaves stored contrast untouched.
+        let mut failing_display =
+            Ssd1306::new(FailAt::new(0, &[]), DisplaySize128x64, Rotation::Rotate0);
+        assert_eq!(
+            failing_display.set_contrast(0x10).await,
+            Err(Error::Bus(ErrorKind::Other))
+        );
+        assert_eq!(failing_display.config().contrast, 0x7F);
+        failing_display.release().inner.done();
     })
+}
+
+#[test]
+fn buffered_graphics_mode_debug_is_concise() {
+    assert_eq!(
+        std::format!("{:?}", BufferedGraphicsMode::<DisplaySize128x64>::default()),
+        "BufferedGraphicsMode { buffer_len: 1024 }"
+    );
+    let display = Ssd1306::new(empty_bus(), DisplaySize128x64, Rotation::Rotate0)
+        .into_buffered_graphics_mode();
+    let formatted = std::format!("{display:?}");
+    assert!(formatted.contains("BufferedGraphicsMode { buffer_len: 1024 }"));
+    assert!(formatted.len() < 600, "{formatted}");
+    display.release().done();
 }
 
 fn assert_send<T: Send>() {}
 
 #[test]
 fn driver_is_send_when_bus_is_send() {
-    assert_send::<Ssd1306<I2cMock, DisplaySize128x64, RawMode>>();
+    assert_send::<Ssd1306<I2cMock, DisplaySize128x64, RawMode, ScrollInactive>>();
+    assert_send::<Ssd1306<I2cMock, DisplaySize128x64, RawMode, ScrollActive>>();
+    assert_send::<Ssd1306<I2cMock, DisplaySize128x64, RawMode, ScrollRestoreRequired>>();
+    assert_send::<
+        Ssd1306<
+            I2cMock,
+            DisplaySize128x64,
+            BufferedGraphicsMode<DisplaySize128x64>,
+            ScrollInactive,
+        >,
+    >();
 }
 
 #[cfg(feature = "graphics")]
@@ -901,15 +944,35 @@ fn draw_target_updates_framebuffer_without_flushing() {
     display.release().done();
 }
 
-/// Compile-time check that the size-generic value types can be logged with defmt.
+/// Compile-time check that public value, marker, and error types implement `defmt::Format`.
 #[cfg(feature = "defmt")]
-#[allow(dead_code)]
-fn size_generic_types_implement_defmt_format() {
+#[test]
+fn public_types_implement_defmt_format() {
     fn assert_format<T: defmt::Format>() {}
+    assert_format::<Address>();
+    assert_format::<DisplaySize128x64>();
+    assert_format::<DisplaySize128x32>();
+    assert_format::<DisplaySize96x16>();
+    assert_format::<RawMode>();
+    assert_format::<ScrollInactive>();
+    assert_format::<ScrollActive>();
+    assert_format::<ScrollRestoreRequired>();
+    assert_format::<StateChangeError<RawMode, u8>>();
     assert_format::<Page<DisplaySize128x64>>();
     assert_format::<PageRange<DisplaySize128x32>>();
     assert_format::<DisplayLine<DisplaySize96x16>>();
+    assert_format::<DisplayOffset>();
     assert_format::<RowCount<DisplaySize128x64>>();
     assert_format::<VerticalScrollArea<DisplaySize128x64>>();
     assert_format::<DiagonalScroll<DisplaySize128x64>>();
+    assert_format::<Rotation>();
+    assert_format::<SegmentRemap>();
+    assert_format::<ComScanDirection>();
+    assert_format::<Orientation>();
+    assert_format::<PowerSource>();
+    assert_format::<ScrollDirection>();
+    assert_format::<ScrollFrameInterval>();
+    assert_format::<Config>();
+    assert_format::<Error<u8>>();
+    assert_format::<InitError<u8, u8>>();
 }
