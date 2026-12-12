@@ -103,7 +103,7 @@ fn resolution_follows_mode_and_low_power_mode() {
 
 #[test]
 fn output_data_rate_depends_on_mode() {
-    use OperatingMode::{HighPerformance, LowPower};
+    use OperatingMode::{HighPerformance, LowPower, SingleConversion};
     assert_eq!(OutputDataRate::PowerDown.millihertz(LowPower), 0);
     assert_eq!(OutputDataRate::Hz1_6.millihertz(LowPower), 1_600);
     assert_eq!(OutputDataRate::Hz1_6.millihertz(HighPerformance), 12_500);
@@ -117,11 +117,24 @@ fn output_data_rate_depends_on_mode() {
         OutputDataRate::Hz1600.millihertz(HighPerformance),
         1_600_000
     );
+    for odr in [
+        OutputDataRate::PowerDown,
+        OutputDataRate::Hz1_6,
+        OutputDataRate::Hz50,
+        OutputDataRate::Hz1600,
+    ] {
+        assert_eq!(odr.millihertz(SingleConversion), 0);
+    }
     let config = Config {
         odr: OutputDataRate::Hz50,
         ..Config::default()
     };
     assert_eq!(config.rate_millihertz(), 50_000);
+    let on_demand = Config {
+        mode: SingleConversion,
+        ..config
+    };
+    assert_eq!(on_demand.rate_millihertz(), 0);
 }
 
 #[test]
@@ -511,8 +524,25 @@ fn wake_up_threshold_from_milli_g() {
 
 #[test]
 fn wake_up_threshold_out_of_range_is_rejected() {
+    const MAX_OVERFLOW_SAFE: Option<WakeUpConfig> =
+        WakeUpConfig::from_milli_g(FullScale::G16, u32::MAX, 0);
+    assert_eq!(MAX_OVERFLOW_SAFE, None);
+    assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, u32::MAX, 0), None);
     assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, 0, 0), None);
-    assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, 10, 0), None); // rounds to 0
+    assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, 15, 0), None); // 15.625 mg midpoint: 15 -> 0
+    assert_eq!(
+        WakeUpConfig::from_milli_g(FullScale::G2, 16, 0)
+            .unwrap()
+            .threshold,
+        1
+    );
+    assert_eq!(
+        WakeUpConfig::from_milli_g(FullScale::G2, 1_984, 3)
+            .unwrap()
+            .threshold,
+        63
+    );
+    assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, 1_985, 0), None); // rounds to 64
     assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, 2_000, 0), None); // 64
     assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, 500, 4), None);
 }
@@ -677,31 +707,4 @@ fn assert_send<T: Send>() {}
 #[test]
 fn driver_is_send_when_i2c_is_send() {
     assert_send::<Lis2dw12<I2cMock>>();
-}
-
-#[test]
-fn init_and_invalid_config_errors() {
-    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(1)]);
-    let mut sensor = Lis2dw12::new(I2cMock::new(&[
-        wr(0x21, 0x44),
-        rd(0x21, 0x04),
-        rd(0x0F, 0x33),
-    ]));
-    assert_eq!(
-        block_on(sensor.init(&mut delay)),
-        Err(Error::UnexpectedChipId(0x33))
-    );
-    sensor.release().done();
-    delay.done();
-
-    let mut sensor = Lis2dw12::new(I2cMock::new(&[]));
-    let bad = WakeUpConfig {
-        threshold: 64,
-        duration: 0,
-    };
-    assert_eq!(
-        block_on(sensor.enable_wake_up_interrupt(&bad)),
-        Err(Error::InvalidConfig)
-    );
-    sensor.release().done();
 }

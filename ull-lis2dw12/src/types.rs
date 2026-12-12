@@ -36,7 +36,7 @@ const WAKE_DURATION_SHIFT: u8 = 5;
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 /// LIS2DW12 I2C address selection.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Address(u8);
 
@@ -71,8 +71,9 @@ impl Default for Address {
 }
 
 /// Driver errors.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Error<BusError> {
     /// Bus error from the HAL.
     Bus(BusError),
@@ -114,7 +115,7 @@ where
 ///
 /// Several codes mean different rates in High-Performance and Low-Power mode;
 /// see [`Self::millihertz`].
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum OutputDataRate {
     /// Power-down (code 0000).
@@ -158,10 +159,15 @@ impl OutputDataRate {
         })
     }
 
-    /// Actual rate in millihertz for the given mode (Table 30, p. 43).
-    /// Returns 0 for power-down.
+    /// Actual periodic rate in millihertz for the given mode (Table 30, p. 43).
+    ///
+    /// Returns `0` for [`Self::PowerDown`] and
+    /// [`OperatingMode::SingleConversion`] (on-demand sampling, not periodic).
     #[must_use]
     pub const fn millihertz(self, mode: OperatingMode) -> u32 {
+        if matches!(mode, OperatingMode::SingleConversion) {
+            return 0;
+        }
         let high_performance = matches!(mode, OperatingMode::HighPerformance);
         match self {
             Self::PowerDown => 0,
@@ -203,7 +209,7 @@ impl OutputDataRate {
 }
 
 /// Operating mode, CTRL1 `MODE[1:0]` (Table 31, p. 43).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum OperatingMode {
     /// Low-Power mode (12/14-bit, set by [`LowPowerMode`]).
@@ -215,7 +221,7 @@ pub enum OperatingMode {
 }
 
 /// Low-power mode, CTRL1 `LP_MODE[1:0]` (Table 32, p. 43).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum LowPowerMode {
     /// Low-Power mode 1, 12-bit resolution.
@@ -252,7 +258,7 @@ impl LowPowerMode {
 }
 
 /// Output resolution (Tables 11 and 31).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Resolution {
     /// 12-bit, Low-Power mode 1 only.
@@ -273,7 +279,7 @@ impl Resolution {
 }
 
 /// Full-scale selection, CTRL6 `FS[1:0]` (Table 45, p. 48).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FullScale {
     /// +-2 g.
@@ -299,12 +305,7 @@ impl FullScale {
     /// Full-scale range in mg (the `+-` value: 2000, 4000, 8000, 16000).
     #[must_use]
     pub const fn milli_g(self) -> u32 {
-        match self {
-            Self::G2 => 2_000,
-            Self::G4 => 4_000,
-            Self::G8 => 8_000,
-            Self::G16 => 16_000,
-        }
+        2_000 << (self as u32)
     }
 
     /// Sensitivity in micro-g per digit, Table 4 (p. 11). The datasheet lists
@@ -312,21 +313,16 @@ impl FullScale {
     /// 0.976/1.952/3.904/7.808 mg/digit in Low-Power mode 1 (12-bit).
     #[must_use]
     pub const fn micro_g_per_digit(self, resolution: Resolution) -> i32 {
-        match (resolution, self) {
-            (Resolution::Bits14, Self::G2) => 244,
-            (Resolution::Bits14, Self::G4) => 488,
-            (Resolution::Bits14, Self::G8) => 976,
-            (Resolution::Bits14, Self::G16) => 1_952,
-            (Resolution::Bits12, Self::G2) => 976,
-            (Resolution::Bits12, Self::G4) => 1_952,
-            (Resolution::Bits12, Self::G8) => 3_904,
-            (Resolution::Bits12, Self::G16) => 7_808,
-        }
+        let base = match resolution {
+            Resolution::Bits14 => 244,
+            Resolution::Bits12 => 976,
+        };
+        base << (self as u32)
     }
 }
 
 /// Filter bandwidth, CTRL6 `BW_FILT[1:0]` (Table 44, p. 48).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BandwidthFilter {
     /// ODR/2 (up to 800 Hz ODR, 400 Hz when ODR is 1600 Hz).
@@ -354,7 +350,7 @@ impl BandwidthFilter {
 ///
 /// `Config::default()` equals the reset state of both registers (both `0x00`):
 /// power-down, Low-Power mode 1, +-2 g, ODR/2 bandwidth, low-noise off.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Output data rate. [`OutputDataRate::PowerDown`] stops measuring.
@@ -443,7 +439,7 @@ impl Config {
 
 /// Raw acceleration as read from the output registers: signed, left-justified
 /// 16-bit words, 2's complement (sections 8.12 to 8.17, pp. 49-51).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RawAcceleration {
     /// X axis.
@@ -486,7 +482,7 @@ impl RawAcceleration {
 }
 
 /// STATUS register (0x27), section 8.11 (p. 49).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Status(pub u8);
 
@@ -517,7 +513,7 @@ impl Status {
 }
 
 /// WAKE_UP_SRC register (0x38), section 8.28 (p. 57).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct WakeUpSource(pub u8);
 
@@ -561,7 +557,7 @@ impl WakeUpSource {
 
 /// ALL_INT_SRC register (0x3B), section 8.31 (p. 58). Reading it resets all
 /// interrupt flags routed to the INT pads.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct AllInterruptSource(pub u8);
 
@@ -586,7 +582,7 @@ impl AllInterruptSource {
 }
 
 /// Interrupt pin polarity, CTRL3 H_LACTIVE (p. 45). Reset is active high.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum InterruptPolarity {
     /// H_LACTIVE = 0 (reset value).
@@ -596,7 +592,7 @@ pub enum InterruptPolarity {
 }
 
 /// Interrupt pad output type, CTRL3 PP_OD (p. 45). Reset is push-pull.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum InterruptOutput {
     /// PP_OD = 0 (reset value).
@@ -606,7 +602,7 @@ pub enum InterruptOutput {
 }
 
 /// Latched or pulsed interrupt requests, CTRL3 LIR (p. 45). Reset is pulsed.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum InterruptMode {
     /// LIR = 0 (reset value).
@@ -619,7 +615,7 @@ pub enum InterruptMode {
 ///
 /// `InterruptPinConfig::default()` is the reset state: active high,
 /// push-pull, pulsed.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InterruptPinConfig {
     /// Pin polarity.
@@ -680,7 +676,7 @@ impl InterruptPinConfig {
 }
 
 /// Wake-up detection settings for WAKE_UP_THS and WAKE_UP_DUR.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct WakeUpConfig {
     /// `WK_THS[5:0]`, 0 to 63. 1 LSB is 1/64 of the full scale (p. 54).
@@ -693,11 +689,22 @@ impl WakeUpConfig {
     /// Builds a configuration from a threshold in mg, rounded to the nearest
     /// LSB of `full_scale / 64`. Returns `None` if the result is 0 or above
     /// 63, or `duration` is above 3.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ull_lis2dw12::{FullScale, WakeUpConfig};
+    ///
+    /// let wake = WakeUpConfig::from_milli_g(FullScale::G2, 500, 2).unwrap();
+    /// assert_eq!(wake.threshold, 16);
+    /// assert_eq!(wake.threshold_micro_g(FullScale::G2), 500_000);
+    /// assert_eq!(WakeUpConfig::from_milli_g(FullScale::G2, u32::MAX, 0), None);
+    /// ```
     #[must_use]
     pub const fn from_milli_g(full_scale: FullScale, milli_g: u32, duration: u8) -> Option<Self> {
-        let fs = full_scale.milli_g();
-        let threshold = (milli_g.saturating_mul(64) + fs / 2) / fs;
-        if threshold == 0 || threshold > WAKE_THRESHOLD_MAX as u32 || duration > WAKE_DURATION_MAX {
+        let fs = full_scale.milli_g() as u64;
+        let threshold = ((milli_g as u64) * 64 + fs / 2) / fs;
+        if threshold == 0 || threshold > WAKE_THRESHOLD_MAX as u64 || duration > WAKE_DURATION_MAX {
             None
         } else {
             Some(Self {

@@ -60,13 +60,13 @@ pub struct Lis2dw12<I2C> {
 impl<I2C> Lis2dw12<I2C> {
     /// Creates a driver using the default `0x19` address (SA0 high).
     #[must_use]
-    pub fn new(i2c: I2C) -> Self {
+    pub const fn new(i2c: I2C) -> Self {
         Self::with_address(i2c, Address::DEFAULT)
     }
 
     /// Creates a driver using the selected 7-bit address.
     #[must_use]
-    pub fn with_address(i2c: I2C, address: Address) -> Self {
+    pub const fn with_address(i2c: I2C, address: Address) -> Self {
         Self {
             i2c,
             address: address.as_u8(),

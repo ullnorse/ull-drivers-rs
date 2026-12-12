@@ -19,15 +19,23 @@ select I2C. Written against datasheet DocID029682 Rev 4.
 - Raw register read/write
 - `no_std`, async, optional `defmt`
 
+## Installation
+
+```toml
+[dependencies]
+ull-lis2dw12 = "0.1.0"
+```
+
 ## Usage
 
 ```rust,no_run
 use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::i2c::I2c;
 use ull_lis2dw12::{Config, Lis2dw12, OperatingMode, OutputDataRate};
 
-async fn read<I2C, D>(i2c: I2C, delay: &mut D) -> Result<[f32; 3], ull_lis2dw12::Error<I2C::Error>>
+async fn read<I2C, D>(i2c: I2C, delay: &mut D) -> ull_lis2dw12::Result<[f32; 3], I2C::Error>
 where
-    I2C: embedded_hal_async::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
     let mut sensor = Lis2dw12::new(i2c);
@@ -42,6 +50,9 @@ where
 }
 ```
 
+For a blocking HAL bus, wrap it with `embassy_embedded_hal::adapter::BlockingAsync`
+and drive calls with `embassy_futures::block_on`.
+
 ## Optional Features
 
 ```toml
@@ -53,18 +64,30 @@ ull-lis2dw12 = { version = "0.1.0", features = ["defmt"] }
 ## Wake On Motion
 
 ```rust,no_run
-# use embedded_hal_async::delay::DelayNs;
-# use ull_lis2dw12::*;
-# async fn arm<I2C: embedded_hal_async::i2c::I2c, D: DelayNs>(i2c: I2C, delay: &mut D) -> ull_lis2dw12::Result<(), I2C::Error> {
-# let mut sensor = Lis2dw12::new(i2c);
-sensor.set_interrupt_pin_config(&InterruptPinConfig {
-    polarity: InterruptPolarity::ActiveLow,
-    mode: InterruptMode::Latched,
-    ..InterruptPinConfig::default()
-}).await?;
-let wake = WakeUpConfig::from_milli_g(FullScale::G2, 500, 2).ok_or(Error::InvalidConfig)?;
-sensor.enable_wake_up_interrupt(&wake).await?;
-# Ok(()) }
+use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::i2c::I2c;
+use ull_lis2dw12::{
+    Config, Error, FullScale, InterruptMode, InterruptPinConfig, InterruptPolarity, Lis2dw12,
+    OperatingMode, OutputDataRate, WakeUpConfig,
+};
+
+async fn arm<I2C: I2c, D: DelayNs>(i2c: I2C, delay: &mut D) -> ull_lis2dw12::Result<(), I2C::Error> {
+    let mut sensor = Lis2dw12::new(i2c);
+    sensor.init(delay).await?;
+    sensor.configure(&Config {
+        odr: OutputDataRate::Hz25,
+        mode: OperatingMode::LowPower,
+        full_scale: FullScale::G2,
+        ..Config::default()
+    }).await?;
+    sensor.set_interrupt_pin_config(&InterruptPinConfig {
+        polarity: InterruptPolarity::ActiveLow,
+        mode: InterruptMode::Latched,
+        ..InterruptPinConfig::default()
+    }).await?;
+    let wake = WakeUpConfig::from_milli_g(FullScale::G2, 500, 2).ok_or(Error::InvalidConfig)?;
+    sensor.enable_wake_up_interrupt(&wake).await
+}
 ```
 
 - The reset state of CTRL3 is **active high**, **push-pull**, **pulsed**. A board

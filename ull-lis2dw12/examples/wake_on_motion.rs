@@ -1,4 +1,7 @@
+//! HAL-agnostic compile-checked wake-on-motion configuration example.
+
 use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::i2c::I2c;
 use ull_lis2dw12::{
     Config, FullScale, InterruptMode, InterruptPinConfig, InterruptPolarity, Lis2dw12,
     OperatingMode, OutputDataRate, WakeUpConfig,
@@ -6,12 +9,9 @@ use ull_lis2dw12::{
 
 /// Configures wake-on-motion on INT1 for a board that needs an active-low pin.
 #[allow(dead_code)]
-async fn arm_wake_on_motion<I2C, D>(
-    i2c: I2C,
-    delay: &mut D,
-) -> Result<(), ull_lis2dw12::Error<I2C::Error>>
+async fn arm_wake_on_motion<I2C, D>(i2c: I2C, delay: &mut D) -> ull_lis2dw12::Result<(), I2C::Error>
 where
-    I2C: embedded_hal_async::i2c::I2c,
+    I2C: I2c,
     D: DelayNs,
 {
     let mut sensor = Lis2dw12::new(i2c);
