@@ -4,7 +4,7 @@ use embedded_hal_mock::eh1::delay::{CheckedDelay, Transaction as DelayTx};
 use embedded_hal_mock::eh1::i2c::{Mock as I2cMock, Transaction as I2cTx};
 use ull_sht3x::{
     Address, Error, FixedPointMeasurement, Measurement, PeriodicRate, RawMeasurement,
-    Repeatability, Sht3x, crc8,
+    Repeatability, Sht3x, StateChangeError, crc8,
 };
 
 fn measurement_bytes(temperature: u16, humidity: u16) -> Vec<u8> {
@@ -116,19 +116,19 @@ fn periodic_mode_returns_single_shot_driver_after_stop() {
 }
 
 #[test]
-fn measurement_smoke_test() {
+fn state_change_error_recovery_and_break_escape_hatch() {
     let i2c = I2cMock::new(&[
-        I2cTx::write(0x44, vec![0x24, 0x00]),
-        I2cTx::read(0x44, measurement_bytes(0x6666, 0x6666)),
+        I2cTx::write(0x44, vec![0x2B, 0x32]).with_error(ErrorKind::Other),
+        I2cTx::write(0x44, vec![0x30, 0x93]),
     ]);
-    let mut delay = CheckedDelay::new(&[DelayTx::delay_ms(15)]);
-    let mut sensor = Sht3x::new(i2c);
+    let sensor = Sht3x::new(i2c);
 
-    let measurement = block_on(sensor.measure(&mut delay, Repeatability::High)).unwrap();
+    let err: StateChangeError<_, _> = block_on(sensor.start_art()).unwrap_err();
+    let (mut sensor, error) = err.into_parts();
+    assert_eq!(error, Error::Bus(ErrorKind::Other));
 
-    assert_measurement_close(measurement, 25.0, 40.0);
+    block_on(sensor.break_acquisition()).unwrap();
     sensor.release().done();
-    delay.done();
 }
 
 fn assert_measurement_close(

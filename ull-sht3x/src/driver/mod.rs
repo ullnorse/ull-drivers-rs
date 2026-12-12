@@ -2,7 +2,7 @@ mod io;
 
 use core::marker::PhantomData;
 
-use crate::types::{Address, DataWord, Result, Status, check_crc};
+use crate::types::{Address, DataWord, Error, Result, Status, check_crc};
 
 const GENERAL_CALL_ADDRESS: u8 = 0x00;
 
@@ -17,17 +17,83 @@ const CMD_CLEAR_STATUS: u16 = 0x3041;
 
 const COMMAND_DELAY_MS: u32 = 1;
 
+mod private {
+    pub trait AcquisitionMode {}
+}
+
+/// Error returned when an acquisition mode transition fails, preserving the driver.
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StateChangeError<DRIVER, BusError> {
+    driver: DRIVER,
+    error: Error<BusError>,
+}
+
+impl<DRIVER, BusError> StateChangeError<DRIVER, BusError> {
+    fn new(driver: DRIVER, error: Error<BusError>) -> Self {
+        Self { driver, error }
+    }
+
+    /// Returns the preserved driver instance.
+    #[must_use]
+    pub fn driver(&self) -> &DRIVER {
+        &self.driver
+    }
+
+    /// Returns the underlying driver error.
+    #[must_use]
+    pub fn error(&self) -> &Error<BusError> {
+        &self.error
+    }
+
+    /// Splits the error into the preserved driver and underlying error.
+    #[must_use]
+    pub fn into_parts(self) -> (DRIVER, Error<BusError>) {
+        (self.driver, self.error)
+    }
+}
+
+impl<DRIVER, BusError> core::fmt::Display for StateChangeError<DRIVER, BusError>
+where
+    BusError: core::fmt::Debug,
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "acquisition mode change failed: {}", self.error)
+    }
+}
+
+impl<DRIVER, BusError> core::error::Error for StateChangeError<DRIVER, BusError>
+where
+    DRIVER: core::fmt::Debug,
+    BusError: core::fmt::Debug,
+    Error<BusError>: core::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+type StateChangeResult<NEXT, CURRENT, BusError> =
+    core::result::Result<NEXT, StateChangeError<CURRENT, BusError>>;
+
 /// Marker type for the default single-shot command mode.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SingleShotMode;
 
 /// Marker type for periodic acquisition mode.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PeriodicMode;
 
+impl private::AcquisitionMode for PeriodicMode {}
+
 /// Marker type for ART acquisition mode.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ArtMode;
+
+impl private::AcquisitionMode for ArtMode {}
 
 /// Sensirion SHT3x-DIS embedded-hal-async 1.0 I2C driver.
 ///
@@ -55,13 +121,13 @@ pub struct Sht3x<I2C, MODE = SingleShotMode> {
 impl<I2C> Sht3x<I2C> {
     /// Creates a driver using the default `0x44` address.
     #[must_use]
-    pub fn new(i2c: I2C) -> Self {
+    pub const fn new(i2c: I2C) -> Self {
         Self::with_address(i2c, Address::DEFAULT)
     }
 
     /// Creates a driver using the selected 7-bit address.
     #[must_use]
-    pub fn with_address(i2c: I2C, address: Address) -> Self {
+    pub const fn with_address(i2c: I2C, address: Address) -> Self {
         Self {
             i2c,
             address: address.as_u8(),
@@ -107,6 +173,5 @@ const fn heater_command(enabled: bool) -> u16 {
 }
 
 fn parse_status<E>(data: [u8; 3]) -> Result<Status, E> {
-    check_crc(DataWord::Status, data[0], data[1], data[2])?;
-    Ok(Status(u16::from_be_bytes([data[0], data[1]])))
+    check_crc(DataWord::Status, data).map(Status)
 }

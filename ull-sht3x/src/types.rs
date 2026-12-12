@@ -9,7 +9,7 @@ const MAX_RAW: f32 = 65_535.0;
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 /// SHT3x-DIS I2C address selection.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Address(u8);
 
@@ -44,7 +44,7 @@ impl Default for Address {
 }
 
 /// Measurement repeatability.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Repeatability {
     /// Shortest conversion time with the lowest repeatability.
@@ -95,7 +95,7 @@ impl Repeatability {
 }
 
 /// Periodic acquisition rate.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PeriodicRate {
     /// 0.5 measurements per second.
@@ -137,7 +137,7 @@ impl PeriodicRate {
 }
 
 /// Raw 16-bit sensor output.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RawMeasurement {
     /// Raw temperature word from the sensor.
@@ -150,17 +150,27 @@ impl RawMeasurement {
     /// Converts raw sensor output to physical units.
     #[must_use]
     pub fn to_measurement(self) -> Measurement {
-        let temperature_raw = self.temperature as f32;
-        let humidity_raw = self.humidity as f32;
-        let relative_humidity = 100.0 * humidity_raw / MAX_RAW;
-
         Measurement {
-            temperature_celsius: -45.0 + 175.0 * temperature_raw / MAX_RAW,
-            relative_humidity: relative_humidity.clamp(0.0, 100.0),
+            temperature_celsius: self.temperature_celsius(),
+            relative_humidity: self.relative_humidity(),
         }
     }
 
     /// Converts raw sensor output using integer-only fixed-point units.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ull_sht3x::RawMeasurement;
+    ///
+    /// let raw = RawMeasurement {
+    ///     temperature: 0x6666,
+    ///     humidity: 0x6666,
+    /// };
+    /// let fixed = raw.to_fixed_point();
+    /// assert_eq!(fixed.temperature_millicelsius, 25_000);
+    /// assert_eq!(fixed.relative_humidity_hundredths, 4_000);
+    /// ```
     #[must_use]
     pub const fn to_fixed_point(self) -> FixedPointMeasurement {
         FixedPointMeasurement {
@@ -169,7 +179,8 @@ impl RawMeasurement {
         }
     }
 
-    /// Converts only the raw temperature output to millidegrees Celsius.
+    /// Converts only the raw temperature output to millidegrees Celsius
+    /// (`-45 + 175 * raw / 65535`, floored).
     ///
     /// For example, `-45000` means `-45.000 deg C`.
     #[must_use]
@@ -177,13 +188,13 @@ impl RawMeasurement {
         temperature_millicelsius_from_raw(self.temperature)
     }
 
-    /// Converts only the raw humidity output to hundredths of a percent RH.
+    /// Converts only the raw humidity output to hundredths of a percent RH
+    /// (`100 * raw / 65535`, floored).
     ///
     /// For example, `4512` means `45.12 %RH`.
     #[must_use]
     pub const fn relative_humidity_hundredths(self) -> u16 {
-        let raw = self.humidity as u32;
-        ((10_000 * raw) / 65_535) as u16
+        (((self.humidity as u32) * 2_000) / 13_107) as u16
     }
 
     /// Converts only the raw temperature output to degrees Celsius.
@@ -192,10 +203,11 @@ impl RawMeasurement {
         temperature_celsius_from_raw(self.temperature)
     }
 
-    /// Converts only the raw humidity output to relative humidity in percent.
+    /// Converts only the raw humidity output to relative humidity in percent,
+    /// clamped to `0.0..=100.0`.
     #[must_use]
     pub fn relative_humidity(self) -> f32 {
-        self.to_measurement().relative_humidity
+        (100.0 * self.humidity as f32 / MAX_RAW).clamp(0.0, 100.0)
     }
 }
 
@@ -210,7 +222,7 @@ pub struct Measurement {
 }
 
 /// Integer-only converted sensor output.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FixedPointMeasurement {
     /// Temperature in millidegrees Celsius. `21562` means `21.562 deg C`.
@@ -220,7 +232,7 @@ pub struct FixedPointMeasurement {
 }
 
 /// Status register bits.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Status(pub u16);
 
@@ -269,8 +281,9 @@ impl Status {
 }
 
 /// Driver errors.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Error<BusError> {
     /// Bus error from the HAL.
     Bus(BusError),
@@ -320,8 +333,9 @@ where
 }
 
 /// Data word associated with a CRC failure.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum DataWord {
     /// The temperature data word.
     Temperature,
@@ -332,12 +346,9 @@ pub enum DataWord {
 }
 
 pub(crate) fn parse_raw_measurement<E>(data: [u8; 6]) -> Result<RawMeasurement, E> {
-    check_crc(DataWord::Temperature, data[0], data[1], data[2])?;
-    check_crc(DataWord::Humidity, data[3], data[4], data[5])?;
-
     Ok(RawMeasurement {
-        temperature: u16::from_be_bytes([data[0], data[1]]),
-        humidity: u16::from_be_bytes([data[3], data[4]]),
+        temperature: check_crc(DataWord::Temperature, [data[0], data[1], data[2]])?,
+        humidity: check_crc(DataWord::Humidity, [data[3], data[4], data[5]])?,
     })
 }
 
@@ -361,47 +372,56 @@ where
 }
 
 pub(crate) fn parse_raw_temperature<E>(data: [u8; 3]) -> Result<u16, E> {
-    check_crc(DataWord::Temperature, data[0], data[1], data[2])?;
-    Ok(u16::from_be_bytes([data[0], data[1]]))
+    check_crc(DataWord::Temperature, data)
 }
 
 pub(crate) fn temperature_celsius_from_raw(raw: u16) -> f32 {
     -45.0 + 175.0 * raw as f32 / MAX_RAW
 }
 
+/// Exact 32-bit fixed-point conversion: `175_000 / 65_535 == 35_000 / 13_107`,
+/// with `raw * 35_000 <= 2_293_725_000 < u32::MAX`. Floored to whole millidegrees.
 pub(crate) const fn temperature_millicelsius_from_raw(raw: u16) -> i32 {
-    let raw = raw as i64;
-    (-45_000 + (175_000 * raw) / 65_535) as i32
+    (((raw as u32) * 35_000) / 13_107) as i32 - 45_000
 }
 
-pub(crate) fn check_crc<E>(word: DataWord, msb: u8, lsb: u8, actual: u8) -> Result<(), E> {
-    let expected = crc8([msb, lsb]);
-    if actual == expected {
-        Ok(())
+pub(crate) fn check_crc<E>(word: DataWord, bytes: [u8; 3]) -> Result<u16, E> {
+    let expected = crc8([bytes[0], bytes[1]]);
+    if bytes[2] == expected {
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
     } else {
         Err(Error::Crc {
             word,
             expected,
-            actual,
+            actual: bytes[2],
         })
     }
 }
 
-/// Calculates the SHT3x CRC-8 over one 16-bit data word.
+/// Calculates the SHT3x CRC-8 over one 16-bit data word (polynomial `0x31`,
+/// init `0xFF`, no reflection, final XOR `0x00`).
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(ull_sht3x::crc8([0xBE, 0xEF]), 0x92);
+/// ```
 #[must_use]
-pub fn crc8(data: [u8; 2]) -> u8 {
+pub const fn crc8(data: [u8; 2]) -> u8 {
     let mut crc = CRC_INIT;
-
-    for byte in data {
-        crc ^= byte;
-        for _ in 0..8 {
+    let mut i = 0;
+    while i < data.len() {
+        crc ^= data[i];
+        let mut bit = 0;
+        while bit < 8 {
             crc = if crc & 0x80 != 0 {
                 (crc << 1) ^ CRC_POLYNOMIAL
             } else {
                 crc << 1
             };
+            bit += 1;
         }
+        i += 1;
     }
-
     crc
 }
