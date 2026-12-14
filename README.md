@@ -10,7 +10,7 @@ for normal use, plus raw register access for experimenting with the device.
 
 ## Crates
 
-All nine crates are published on crates.io at `0.1`:
+Nine crates are published on crates.io at `0.1`; `ull-ov2640` is not published yet:
 
 | Crate | Device | Bus | crates.io |
 |---|---|---|---|
@@ -19,6 +19,7 @@ All nine crates are published on crates.io at `0.1`:
 | [`ull-lis2dw12`](ull-lis2dw12) | ST LIS2DW12 accelerometer | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-lis2dw12.svg)](https://crates.io/crates/ull-lis2dw12) |
 | [`ull-max17048`](ull-max17048) | Maxim MAX17048 single-cell fuel gauge | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-max17048.svg)](https://crates.io/crates/ull-max17048) |
 | [`ull-max30101`](ull-max30101) | Maxim MAX30101 pulse oximeter and heart-rate sensor | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-max30101.svg)](https://crates.io/crates/ull-max30101) |
+| [`ull-ov2640`](ull-ov2640) | OmniVision OV2640 camera sensor (SCCB setup; JPEG, RGB565, YUV422) | I2C (SCCB) | not published |
 | [`ull-sht3x`](ull-sht3x) | Sensirion SHT3x-DIS humidity and temperature | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-sht3x.svg)](https://crates.io/crates/ull-sht3x) |
 | [`ull-sht4x`](ull-sht4x) | Sensirion SHT4x (SHT40) humidity and temperature | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-sht4x.svg)](https://crates.io/crates/ull-sht4x) |
 | [`ull-ssd1306`](ull-ssd1306) | SSD1306 OLED, optional `embedded-graphics-core` | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-ssd1306.svg)](https://crates.io/crates/ull-ssd1306) |
@@ -46,7 +47,7 @@ write once ──► cargo sim (jumperwire.dev) ──► jumperwire test ──
 
 | Layer | Project | Role |
 |---|---|---|
-| Drivers | **`ull-drivers-rs`** (this repo) | 9 `no_std` `embedded-hal-async` 1.0 sensor & display crates on crates.io (`0.1`) |
+| Drivers | **`ull-drivers-rs`** (this repo) | 10 `no_std` `embedded-hal-async` 1.0 sensor, camera & display crates, 9 on crates.io (`0.1`) |
 | Signal DSP | [`ull-dsp-rs`](https://github.com/ullnorse/ull-dsp-rs) | Pure `no_std` signal processing (zero HAL or driver dependencies) |
 | ESP32 platform & BSPs | [`ull-esp-rs`](https://github.com/ullnorse/ull-esp-rs) | `ull-esp-core`, `ull-esp-platform`, and board crates (`c3-supermini`, `s3-devkitc`, `pocket`, `devkit-v1`) on crates.io (`0.1`); `cargo {c3,c6,s3}-sim` and `cargo {c3,c6,s3}-run` run the same ELF |
 | Hardware & app logic | [`ull-pocket`](https://github.com/ullnorse/ull-pocket) | Open-hardware ESP32-C6 pocket environment meter (KiCad + `pocket-logic`/`pocket-ui`) |
