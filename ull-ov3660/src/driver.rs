@@ -5,7 +5,7 @@ use crate::types::{
     ADDRESS, CHIP_ID, CHIP_ID_HIGH, CMX1, Config, Error, FrameSize, INIT, ISP_CONTROL1, ISP_SCALE,
     PAD_CONTROL, PixelFormat, Pll, QS, RESET_SETTLE_MS, RegWrite, Result, SATURATION,
     SDE_BRIGHTNESS, SDE_BRIGHTNESS_NEGATIVE, SDE_CONTRAST, SDE_SIGN, SYSTEM_CTRL0, SYSTEM_RESET,
-    SYSTEM_RUN, SYSTEM_STANDBY, TEST_ENABLE, TEST_PATTERN, image_writes,
+    SYSTEM_RUN, SYSTEM_STANDBY, TEST_ENABLE, TEST_PATTERN, WAKE_SETTLE_MS, image_writes,
 };
 
 /// OmniVision OV3660 embedded-hal-async 1.0 SCCB driver.
@@ -109,7 +109,7 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
         (self.format, self.size) = (config.format, config.size);
         (self.xclk_hz, self.pll) = (config.xclk_hz, config.pll);
         (self.mirror, self.flip) = (config.mirror, config.flip);
-        self.apply_mode().await?;
+        self.apply_mode(delay).await?;
         self.set_quality(config.quality).await
     }
 
@@ -129,6 +129,8 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     }
 
     /// Changes the output format, keeping size and orientation.
+    /// Returns 20 ms after the sensor resumes, timed by `delay`: a JPEG
+    /// setting written sooner can break the following frames.
     ///
     /// # Errors
     ///
@@ -137,12 +139,18 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     /// # Cancellation
     ///
     /// Not cancel-safe: call it again after a drop.
-    pub async fn set_pixel_format(&mut self, format: PixelFormat) -> Result<(), I2C::Error> {
+    pub async fn set_pixel_format<D: DelayNs>(
+        &mut self,
+        delay: &mut D,
+        format: PixelFormat,
+    ) -> Result<(), I2C::Error> {
         self.format = format;
-        self.apply_mode().await
+        self.apply_mode(delay).await
     }
 
     /// Changes the output size: window, binning, scaler and PLL.
+    /// Returns 20 ms after the sensor resumes, timed by `delay`: a JPEG
+    /// setting written sooner can break the following frames.
     ///
     /// # Errors
     ///
@@ -151,12 +159,18 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     /// # Cancellation
     ///
     /// Not cancel-safe: call it again after a drop.
-    pub async fn set_frame_size(&mut self, size: FrameSize) -> Result<(), I2C::Error> {
+    pub async fn set_frame_size<D: DelayNs>(
+        &mut self,
+        delay: &mut D,
+        size: FrameSize,
+    ) -> Result<(), I2C::Error> {
         self.size = size;
-        self.apply_mode().await
+        self.apply_mode(delay).await
     }
 
     /// Sets the PLL, or `None` for [`Pll::default_for`].
+    /// Returns 20 ms after the sensor resumes, timed by `delay`: a JPEG
+    /// setting written sooner can break the following frames.
     ///
     /// # Errors
     ///
@@ -165,9 +179,13 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     /// # Cancellation
     ///
     /// Not cancel-safe: call it again after a drop.
-    pub async fn set_pll(&mut self, pll: Option<Pll>) -> Result<(), I2C::Error> {
+    pub async fn set_pll<D: DelayNs>(
+        &mut self,
+        delay: &mut D,
+        pll: Option<Pll>,
+    ) -> Result<(), I2C::Error> {
         self.pll = pll;
-        self.apply_mode().await
+        self.apply_mode(delay).await
     }
 
     /// Sets the JPEG quantization scale, clamped to 0..=63 (DS table 7-16).
@@ -344,7 +362,8 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
 
     /// Format, window, scaler, orientation and PLL, written in software
     /// standby so no half-configured frame goes out.
-    async fn apply_mode(&mut self) -> Result<(), I2C::Error> {
+    /// Configures in standby, then runs and waits `WAKE_SETTLE_MS`.
+    async fn apply_mode<D: DelayNs>(&mut self, delay: &mut D) -> Result<(), I2C::Error> {
         self.write_reg(SYSTEM_CTRL0, SYSTEM_STANDBY).await?;
         self.write_table(&self.format.writes()).await?;
         self.write_table(&self.size.window_writes()).await?;
@@ -352,7 +371,9 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
             .await?;
         self.write_image().await?;
         self.write_table(&self.pll().writes()).await?;
-        self.write_reg(SYSTEM_CTRL0, SYSTEM_RUN).await
+        self.write_reg(SYSTEM_CTRL0, SYSTEM_RUN).await?;
+        delay.delay_ms(WAKE_SETTLE_MS).await;
+        Ok(())
     }
 
     async fn write_image(&mut self) -> Result<(), I2C::Error> {

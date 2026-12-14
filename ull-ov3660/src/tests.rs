@@ -86,7 +86,7 @@ fn init_leaves_standby_to_apply_mode() {
 fn frame_size_change_runs_in_standby() {
     let tx = mode(FrameSize::Uxga, PixelFormat::Jpeg, 0xA3);
     let mut camera = Ov3660::new(I2cMock::new(&tx));
-    block_on(camera.set_frame_size(FrameSize::Uxga)).unwrap();
+    block_on(camera.set_frame_size(&mut NoopDelay, FrameSize::Uxga)).unwrap();
     camera.release().done();
 }
 

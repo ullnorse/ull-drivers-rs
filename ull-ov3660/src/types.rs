@@ -28,6 +28,12 @@ pub(crate) const PAD_CONTROL: u16 = 0x302C;
 /// The DS asks for ~2 ms after a software reset (DS §2.5); esp32-camera
 /// waits 100 ms before loading [`INIT`]. UNVERIFIED margin.
 pub(crate) const RESET_SETTLE_MS: u32 = 100;
+/// Wait after leaving software standby before further SCCB writes. The DS
+/// gives no figure. Measured on an AI-Thinker ESP32-CAM: a `QS` write
+/// within a few ms of [`SYSTEM_RUN`] on a sensor that was streaming leaves
+/// every other JPEG frame without EOI until the next reset; 10 ms was
+/// enough. 20 ms, the DS's PWDN-to-SCCB wait (§2.4), for margin.
+pub(crate) const WAKE_SETTLE_MS: u32 = 20;
 /// `TIMING TC REG20`: bit 2 ISP vflip, bit 1 sensor vflip, bit 0 vertical
 /// binning (DS table 7-8).
 pub(crate) const TIMING_REG20: u16 = 0x3820;
