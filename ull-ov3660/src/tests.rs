@@ -24,9 +24,11 @@ fn table(t: &[RegWrite]) -> Vec<I2cTx> {
     t.iter().map(|&(reg, value)| w(reg, value)).collect()
 }
 
-/// Every transaction of `apply_size`, with `0x5001` reading back `isp`.
-fn size(size: FrameSize, format: PixelFormat, isp: u8) -> Vec<I2cTx> {
-    let mut tx = table(&size.window_writes());
+/// Every transaction of `apply_mode`, with `0x5001` reading back `isp`.
+fn mode(size: FrameSize, format: PixelFormat, isp: u8) -> Vec<I2cTx> {
+    let mut tx = vec![w(0x3008, 0x42)];
+    tx.extend(table(&format.writes()));
+    tx.extend(table(&size.window_writes()));
     let scaled = if size.scaled() {
         isp | 0x20
     } else {
@@ -39,7 +41,8 @@ fn size(size: FrameSize, format: PixelFormat, isp: u8) -> Vec<I2cTx> {
         false,
         false,
     )));
-    tx.extend(table(&Pll::default_for(format, size).writes()));
+    tx.extend(table(&Pll::default_for(20_000_000, format, size).writes()));
+    tx.push(w(0x3008, 0x02));
     tx
 }
 
@@ -47,8 +50,7 @@ fn size(size: FrameSize, format: PixelFormat, isp: u8) -> Vec<I2cTx> {
 fn init_resets_loads_and_applies_config() {
     let mut tx = vec![r(0x300A, 0x36), r(0x300B, 0x60), w(0x3008, 0x80)];
     tx.extend(table(INIT));
-    tx.extend(table(&PixelFormat::Jpeg.writes()));
-    tx.extend(size(FrameSize::Svga, PixelFormat::Jpeg, 0x83));
+    tx.extend(mode(FrameSize::Svga, PixelFormat::Jpeg, 0x83));
     tx.push(w(0x4407, 10));
     let mut camera = Ov3660::new(I2cMock::new(&tx));
     let config = Config {
@@ -69,6 +71,22 @@ fn wrong_chip_is_rejected() {
         block_on(camera.init(&mut NoopDelay, &Config::DEFAULT)),
         Err(Error::WrongChip(0x5640))
     );
+    camera.release().done();
+}
+
+#[test]
+fn init_leaves_standby_to_apply_mode() {
+    assert_eq!(
+        INIT.iter().filter(|w| w.0 == 0x3008).collect::<Vec<_>>(),
+        [&(0x3008, 0x42)]
+    );
+}
+
+#[test]
+fn frame_size_change_runs_in_standby() {
+    let tx = mode(FrameSize::Uxga, PixelFormat::Jpeg, 0xA3);
+    let mut camera = Ov3660::new(I2cMock::new(&tx));
+    block_on(camera.set_frame_size(FrameSize::Uxga)).unwrap();
     camera.release().done();
 }
 
@@ -111,21 +129,48 @@ fn orientation_bits() {
 }
 
 #[test]
-fn jpeg_pll_is_in_datasheet_range_at_20_mhz() {
+fn jpeg_pll_is_in_datasheet_range() {
     // DS figure 2-7: REFIN 4-13.5 MHz, VCO 150-500 MHz, PLL_CLK <= 216 MHz.
-    for size in FrameSize::ALL {
-        let pll = Pll::default_for(PixelFormat::Jpeg, size);
-        let refin = 20_000_000 * 2 / [2, 3, 4, 6][pll.pre_div as usize];
-        let vco = refin * pll.multiplier as u32;
-        let pll_clk = vco / pll.sys_div as u32;
-        let pclk = pll_clk / 2 / pll.pclk_div as u32;
-        assert!((4_000_000..=13_500_000).contains(&refin), "{size:?}");
-        assert!((150_000_000..=500_000_000).contains(&vco), "{size:?}");
-        assert!(
-            pll_clk <= 216_000_000 && pclk.abs_diff(10_000_000) < 10,
-            "{size:?}"
-        );
+    for xclk in [10_000_000, 16_000_000, 20_000_000, 24_000_000] {
+        for size in FrameSize::ALL {
+            let pll = Pll::default_for(xclk, PixelFormat::Jpeg, size);
+            let refin = xclk * 2 / [2, 3, 4, 6][pll.pre_div as usize];
+            let vco = refin * pll.multiplier as u32;
+            let pll_clk = vco / pll.sys_div as u32;
+            let pclk = pll_clk / 2 / pll.pclk_div as u32;
+            assert!((4_000_000..=13_500_000).contains(&refin), "{xclk} {size:?}");
+            assert!(
+                (150_000_000..=500_000_000).contains(&vco),
+                "{xclk} {size:?}"
+            );
+            assert!(pll_clk <= 216_000_000, "{xclk} {size:?}");
+            assert!(pclk.abs_diff(10_000_000) < 10, "{xclk} {size:?}");
+        }
     }
+    // esp32-camera's 20 MHz values; 10 MHz takes /1.5.
+    let pll = |xclk| Pll::default_for(xclk, PixelFormat::Jpeg, FrameSize::Svga);
+    assert_eq!(
+        (pll(20_000_000).multiplier, pll(20_000_000).pre_div),
+        (30, 3)
+    );
+    assert_eq!(
+        (pll(10_000_000).multiplier, pll(10_000_000).pre_div),
+        (30, 1)
+    );
+}
+
+#[test]
+fn output_drive() {
+    let tx = [
+        r(0x302C, 0xC3),
+        w(0x302C, 0x03),
+        r(0x302C, 0x03),
+        w(0x302C, 0xC3),
+    ];
+    let mut camera = Ov3660::new(I2cMock::new(&tx));
+    block_on(camera.set_output_drive(0)).unwrap();
+    block_on(camera.set_output_drive(9)).unwrap();
+    camera.release().done();
 }
 
 #[test]

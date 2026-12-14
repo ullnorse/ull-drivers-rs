@@ -17,6 +17,14 @@ pub(crate) const CHIP_ID_HIGH: u16 = 0x300A;
 /// `SYSTEM CTROL0`: bit 7 software reset (DS §2.5, table 7-1).
 pub(crate) const SYSTEM_CTRL0: u16 = 0x3008;
 pub(crate) const SYSTEM_RESET: u8 = 0x80;
+/// Bit 6, software power down: registers kept, clock running (DS §2.6.2).
+/// The driver configures in standby: on an AI-Thinker ESP32-CAM, SCCB
+/// writes NACK while the sensor streams at its reset-default PLL (seen on
+/// hardware, not in the DS).
+pub(crate) const SYSTEM_STANDBY: u8 = 0x42;
+pub(crate) const SYSTEM_RUN: u8 = 0x02;
+/// `PAD CONTROL`: output drive in bits [7:6], 1x-4x (DS table 7-1).
+pub(crate) const PAD_CONTROL: u16 = 0x302C;
 /// The DS asks for ~2 ms after a software reset (DS §2.5); esp32-camera
 /// waits 100 ms before loading [`INIT`]. UNVERIFIED margin.
 pub(crate) const RESET_SETTLE_MS: u32 = 100;
@@ -262,18 +270,20 @@ pub struct Pll {
 }
 
 impl Pll {
-    /// esp32-camera's settings, tuned for its 20 MHz XVCLK.
+    /// The PLL for `xclk_hz` of XVCLK.
     ///
-    /// JPEG: 50 MHz SYSCLK and 10 MHz PCLK (40 MHz SYSCLK at QXGA), which
-    /// is inside every DS range at 20 MHz XVCLK and the ESP32 I2S limit.
-    /// Raw formats: 8 MHz PCLK, tuned for 16 MHz XVCLK. UNVERIFIED: at
-    /// 20 MHz XVCLK their `pre_div` /1 puts REFIN (20 MHz) and the VCO
-    /// (80-160 MHz) outside the DS ranges.
+    /// JPEG: a 200 MHz PLL_CLK (160 MHz at QXGA) through `pclk_div` 10 (8),
+    /// so 50 MHz SYSCLK (40) and 10 MHz PCLK, the ESP32 I2S limit. The
+    /// largest pre-divider that keeps REFIN at 4-13.5 MHz and the multiplier
+    /// at most 31 is used; at 20 MHz that is esp32-camera's `/3 x 30`.
+    /// Raw formats: esp32-camera's fixed values, tuned for 16 MHz XVCLK.
+    /// UNVERIFIED: at 20 MHz their `pre_div` /1 puts REFIN (20 MHz) and the
+    /// VCO (80-160 MHz) outside the DS ranges.
     #[must_use]
-    pub const fn default_for(format: PixelFormat, size: FrameSize) -> Self {
+    pub const fn default_for(xclk_hz: u32, format: PixelFormat, size: FrameSize) -> Self {
         let (multiplier, pre_div, seld5, pclk_div) = match (format, size) {
-            (PixelFormat::Jpeg, FrameSize::Qxga) => (24, 3, 0, 8),
-            (PixelFormat::Jpeg, _) => (30, 3, 0, 10),
+            (PixelFormat::Jpeg, FrameSize::Qxga) => jpeg_pll(xclk_hz, 160_000_000, 8),
+            (PixelFormat::Jpeg, _) => jpeg_pll(xclk_hz, 200_000_000, 10),
             (_, FrameSize::Qqvga) => (8, 0, 0, 8),
             (_, FrameSize::Qvga | FrameSize::Cif) => (8, 0, 2, 4),
             _ => (4, 0, 2, 2),
@@ -298,6 +308,26 @@ impl Pll {
             (0x3824, self.pclk_div & 0x1F),
             (0x460C, 0x22),
         ]
+    }
+}
+
+/// `(multiplier, pre_div, seld5, pclk_div)` for a `vco_hz` PLL_CLK: the
+/// largest pre-divider (DS table 2-9: /3, /2, /1.5, /1, in halves) with
+/// REFIN at least 4 MHz and a multiplier of at most 31.
+const fn jpeg_pll(xclk_hz: u32, vco_hz: u32, pclk_div: u8) -> (u8, u8, u8, u8) {
+    let mut pre_div = 3;
+    loop {
+        let refin = xclk_hz as u64 * 2 / [2, 3, 4, 6][pre_div] as u64;
+        let multiplier = (vco_hz as u64 + refin / 2) / refin;
+        if pre_div == 0 || (refin >= 4_000_000 && refin <= 13_500_000 && multiplier <= 31) {
+            let multiplier = if multiplier > 31 {
+                31
+            } else {
+                multiplier as u8
+            };
+            return (multiplier, pre_div as u8, 0, pclk_div);
+        }
+        pre_div -= 1;
     }
 }
 
@@ -374,6 +404,8 @@ pub struct Config {
     /// JPEG quantization scale (`0x4407[5:0]`), 0..=63; lower is better
     /// quality and larger frames.
     pub quality: u8,
+    /// The XVCLK frequency the sensor is given, for [`Pll::default_for`].
+    pub xclk_hz: u32,
     /// PLL, or `None` for [`Pll::default_for`].
     pub pll: Option<Pll>,
     /// Horizontal mirror.
@@ -383,11 +415,13 @@ pub struct Config {
 }
 
 impl Config {
-    /// JPEG, VGA, quality 12 (the DS `QS` default `0x0C`), default PLL.
+    /// JPEG, VGA, quality 12 (the DS `QS` default `0x0C`), default PLL for
+    /// esp32-camera's 20 MHz XVCLK.
     pub const DEFAULT: Self = Self {
         format: PixelFormat::Jpeg,
         size: FrameSize::Vga,
         quality: 12,
+        xclk_hz: 20_000_000,
         pll: None,
         mirror: false,
         flip: false,
@@ -433,8 +467,9 @@ pub type Result<T, BusError> = core::result::Result<T, Error<BusError>>;
 
 /// Reference initialisation written after the software reset: analog, AEC,
 /// AWB, colour matrix, lens correction and DSP tuning. UNVERIFIED: esp32-camera
-/// `sensor_default_regs` with the AE targets of its `set_ae_level(0)`; most
-/// `0x36xx`/`0x37xx` registers are reserved in the DS.
+/// `sensor_default_regs` with the AE targets of its `set_ae_level(0)` and
+/// without its mid-table wake (`0x3008 = 0x02`), so it leaves the sensor in
+/// software standby. Most `0x36xx`/`0x37xx` registers are reserved in the DS.
 pub const INIT: &[RegWrite] = &[
     (0x3103, 0x13),
     (0x3008, 0x42),
@@ -499,7 +534,6 @@ pub const INIT: &[RegWrite] = &[
     (0x5086, 0x00),
     (0x5002, 0x00),
     (0x501F, 0x00),
-    (0x3008, 0x02),
     (0x5180, 0xFF),
     (0x5181, 0xF2),
     (0x5182, 0x00),

@@ -3,9 +3,9 @@ use embedded_hal_async::i2c::{I2c, SevenBitAddress};
 
 use crate::types::{
     ADDRESS, CHIP_ID, CHIP_ID_HIGH, CMX1, Config, Error, FrameSize, INIT, ISP_CONTROL1, ISP_SCALE,
-    PixelFormat, Pll, QS, RESET_SETTLE_MS, RegWrite, Result, SATURATION, SDE_BRIGHTNESS,
-    SDE_BRIGHTNESS_NEGATIVE, SDE_CONTRAST, SDE_SIGN, SYSTEM_CTRL0, SYSTEM_RESET, TEST_ENABLE,
-    TEST_PATTERN, image_writes,
+    PAD_CONTROL, PixelFormat, Pll, QS, RESET_SETTLE_MS, RegWrite, Result, SATURATION,
+    SDE_BRIGHTNESS, SDE_BRIGHTNESS_NEGATIVE, SDE_CONTRAST, SDE_SIGN, SYSTEM_CTRL0, SYSTEM_RESET,
+    SYSTEM_RUN, SYSTEM_STANDBY, TEST_ENABLE, TEST_PATTERN, image_writes,
 };
 
 /// OmniVision OV3660 embedded-hal-async 1.0 SCCB driver.
@@ -16,7 +16,8 @@ use crate::types::{
 ///
 /// Start with [`Self::init`]. The driver remembers format, size, PLL and
 /// orientation, because the size-dependent registers (`0x3820`/`0x3821`,
-/// PLL) also carry those bits.
+/// PLL) also carry those bits. Mode changes pause output in software
+/// standby while they are written; a dropped call can leave it paused.
 ///
 /// The parallel pixel bus and XVCLK belong to the capture peripheral.
 #[derive(Debug)]
@@ -24,6 +25,7 @@ pub struct Ov3660<I2C> {
     i2c: I2C,
     format: PixelFormat,
     size: FrameSize,
+    xclk_hz: u32,
     pll: Option<Pll>,
     mirror: bool,
     flip: bool,
@@ -38,6 +40,7 @@ impl<I2C> Ov3660<I2C> {
             i2c,
             format: c.format,
             size: c.size,
+            xclk_hz: c.xclk_hz,
             pll: c.pll,
             mirror: c.mirror,
             flip: c.flip,
@@ -67,7 +70,7 @@ impl<I2C> Ov3660<I2C> {
     pub const fn pll(&self) -> Pll {
         match self.pll {
             Some(pll) => pll,
-            None => Pll::default_for(self.format, self.size),
+            None => Pll::default_for(self.xclk_hz, self.format, self.size),
         }
     }
 
@@ -103,10 +106,10 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
         self.write_reg(SYSTEM_CTRL0, SYSTEM_RESET).await?;
         delay.delay_ms(RESET_SETTLE_MS).await;
         self.write_table(INIT).await?;
-        (self.format, self.size, self.pll) = (config.format, config.size, config.pll);
+        (self.format, self.size) = (config.format, config.size);
+        (self.xclk_hz, self.pll) = (config.xclk_hz, config.pll);
         (self.mirror, self.flip) = (config.mirror, config.flip);
-        self.write_table(&self.format.writes()).await?;
-        self.apply_size().await?;
+        self.apply_mode().await?;
         self.set_quality(config.quality).await
     }
 
@@ -136,8 +139,7 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     /// Not cancel-safe: call it again after a drop.
     pub async fn set_pixel_format(&mut self, format: PixelFormat) -> Result<(), I2C::Error> {
         self.format = format;
-        self.write_table(&format.writes()).await?;
-        self.apply_size().await
+        self.apply_mode().await
     }
 
     /// Changes the output size: window, binning, scaler and PLL.
@@ -151,7 +153,7 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     /// Not cancel-safe: call it again after a drop.
     pub async fn set_frame_size(&mut self, size: FrameSize) -> Result<(), I2C::Error> {
         self.size = size;
-        self.apply_size().await
+        self.apply_mode().await
     }
 
     /// Sets the PLL, or `None` for [`Pll::default_for`].
@@ -165,7 +167,7 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     /// Not cancel-safe: call it again after a drop.
     pub async fn set_pll(&mut self, pll: Option<Pll>) -> Result<(), I2C::Error> {
         self.pll = pll;
-        self.write_table(&self.pll().writes()).await
+        self.apply_mode().await
     }
 
     /// Sets the JPEG quantization scale, clamped to 0..=63 (DS table 7-16).
@@ -272,6 +274,23 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
         self.update_reg(TEST_PATTERN, TEST_ENABLE, enable).await
     }
 
+    /// Sets the output drive of the pixel-bus pads, clamped to 1..=4 times
+    /// (`0x302C[7:6]`, DS table 7-1). [`Self::init`] leaves esp32-camera's
+    /// 4x; a lower drive cuts the edges that disturb a nearby radio.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Bus`] on any bus error.
+    ///
+    /// # Cancellation
+    ///
+    /// Cancel-safe: one read and one write of the same register.
+    pub async fn set_output_drive(&mut self, times: u8) -> Result<(), I2C::Error> {
+        let value = self.read_reg(PAD_CONTROL).await? & 0x3F;
+        let drive = (times.clamp(1, 4) - 1) << 6;
+        self.write_reg(PAD_CONTROL, value | drive).await
+    }
+
     /// Reads one register.
     ///
     /// # Errors
@@ -323,12 +342,17 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
         Ok(())
     }
 
-    async fn apply_size(&mut self) -> Result<(), I2C::Error> {
+    /// Format, window, scaler, orientation and PLL, written in software
+    /// standby so no half-configured frame goes out.
+    async fn apply_mode(&mut self) -> Result<(), I2C::Error> {
+        self.write_reg(SYSTEM_CTRL0, SYSTEM_STANDBY).await?;
+        self.write_table(&self.format.writes()).await?;
         self.write_table(&self.size.window_writes()).await?;
         self.update_reg(ISP_CONTROL1, ISP_SCALE, self.size.scaled())
             .await?;
         self.write_image().await?;
-        self.write_table(&self.pll().writes()).await
+        self.write_table(&self.pll().writes()).await?;
+        self.write_reg(SYSTEM_CTRL0, SYSTEM_RUN).await
     }
 
     async fn write_image(&mut self) -> Result<(), I2C::Error> {

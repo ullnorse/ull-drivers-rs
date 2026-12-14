@@ -47,9 +47,17 @@ These come from esp32-camera and are not in the DS:
   restore values.
 - The saturation colour matrices and the brightness step `0x10`.
 - The raw-format PLL settings, tuned for a 16 MHz XVCLK. At 20 MHz their
-  REFIN and VCO fall outside the DS ranges. The JPEG settings are inside them
-  (checked by a test).
+  REFIN and VCO fall outside the DS ranges. The JPEG PLL is computed from
+  `Config::xclk_hz` and stays inside them from 10 to 24 MHz (checked by a
+  test).
 - The 100 ms wait after a software reset (the DS asks for ~2 ms).
+
+Seen on hardware, not in the DS: on an AI-Thinker ESP32-CAM, SCCB writes
+NACK while the sensor streams at its reset-default PLL. The driver therefore
+writes every mode change in software standby (`0x3008[6]`, DS §2.6.2) and
+wakes the sensor last. `INIT` drops esp32-camera's mid-table wake. On the
+same board 20 MHz XVCLK with the pixel pads at 4x drive drops the Wi-Fi link;
+10 MHz with `set_output_drive(1)` keeps it.
 
 The DS root-divider bit is `0x303D[2]`, but esp32-camera writes `0x40`. This
 driver never sets either bit.
@@ -59,7 +67,7 @@ driver never sets either bit.
 | Method | Cancel-safe |
 | --- | --- |
 | `read_id`, `read_reg` | yes |
-| `write_reg`, `set_quality`, `set_contrast`, `set_color_bar` | yes |
+| `write_reg`, `set_quality`, `set_contrast`, `set_color_bar`, `set_output_drive` | yes |
 | `init`, `set_pixel_format`, `set_frame_size`, `set_pll`, `set_brightness`, `set_saturation`, `set_mirror`, `set_flip`, `write_table` | no: call again after a drop |
 
 [embedded-hal-async]: https://docs.rs/embedded-hal-async
