@@ -1,0 +1,30 @@
+[package]
+name = "ull-ov3660"
+version = "0.1.0"
+edition.workspace = true
+description = "no_std embedded-hal-async 1.0 SCCB driver for the OmniVision OV3660 camera sensor"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+rust-version.workspace = true
+keywords = ["embedded-hal-driver", "no-std", "async", "camera", "ov3660"]
+categories = ["embedded", "hardware-support", "no-std", "asynchronous"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true
+
+[dependencies]
+defmt = { workspace = true, optional = true }
+embedded-hal-async.workspace = true
+
+[features]
+default = []
+defmt = ["dep:defmt"]
+
+[dev-dependencies]
+embassy-futures.workspace = true
+embedded-hal-mock.workspace = true

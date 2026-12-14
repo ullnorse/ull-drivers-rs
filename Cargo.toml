@@ -7,6 +7,7 @@ members = [
     "ull-max17048",
     "ull-max30101",
     "ull-ov2640",
+    "ull-ov3660",
     "ull-sht3x",
     "ull-sht4x",
     "ull-ssd1306",
