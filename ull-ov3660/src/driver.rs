@@ -201,8 +201,9 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
         self.write_reg(QS, quality.min(63)).await
     }
 
-    /// Sets brightness, clamped to -3..=3 (`SDE CTRL7`/`CTRL8`, DS table
-    /// 7-25; steps of `0x10` as esp32-camera, UNVERIFIED).
+    /// Sets brightness, clamped to -3..=3: magnitude in `SDE CTRL7`, sign
+    /// in `CTRL8` bit 3, as DS table 4-13. The DS lists only ±2 (`0x20`,
+    /// `0x30`); the steps of `0x10` over ±3 are esp32-camera's, UNVERIFIED.
     ///
     /// # Errors
     ///

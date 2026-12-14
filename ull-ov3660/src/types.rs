@@ -86,7 +86,8 @@ impl PixelFormat {
 
     /// `FORMAT MUX CONTROL` (`0x501F`, DS table 7-20) and `FORMAT CTRL 00`
     /// (`0x4300`, DS table 7-15) plus the JPEG-only DVP/clock writes.
-    /// `0x3002`/`0x3006`/`0x471C` values: UNVERIFIED (esp32-camera
+    /// `0x3002`/`0x3006`/`0x471C` values: UNVERIFIED (DS table 7-1 names
+    /// `0x3000`-`0x3007` block resets and clock enables without bits; esp32-camera
     /// `sensor_fmt_jpeg`; the non-JPEG ones restore its INIT values).
     pub(crate) const fn writes(self) -> [RegWrite; 5] {
         let (mux, format) = match self {
@@ -338,8 +339,9 @@ const fn jpeg_pll(xclk_hz: u32, vco_hz: u32, pclk_div: u8) -> (u8, u8, u8, u8) {
 }
 
 /// Orientation and size-dependent timing writes, as esp32-camera
-/// `set_image_options`. `0x4514`/`0x4520` are undocumented in the DS:
-/// UNVERIFIED.
+/// `set_image_options`. `0x4514`: DS table 3-1 notes give `0x88` for
+/// full-size flip and `0xBB` for full-size mirror + flip and for binning +
+/// mirror; `0xAA` and `0x4520` are not in the DS: UNVERIFIED.
 pub(crate) const fn image_writes(
     size: FrameSize,
     jpeg: bool,
@@ -368,7 +370,8 @@ pub(crate) const fn image_writes(
 }
 
 /// Colour matrix (`0x5381`-`0x538B`) for saturation -4..=4. UNVERIFIED
-/// (esp32-camera `sensor_saturation_levels`).
+/// (esp32-camera `sensor_saturation_levels`); DS table 4-13 sets saturation
+/// through `0x5583`/`0x5588` instead.
 pub(crate) const SATURATION: [[u8; 11]; 9] = [
     [
         0x1d, 0x60, 0x03, 0x07, 0x48, 0x4f, 0x4b, 0x40, 0x0b, 0x01, 0x98,
