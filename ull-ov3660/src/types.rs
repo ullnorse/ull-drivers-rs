@@ -271,7 +271,10 @@ impl FrameSize {
 ///
 /// `REFIN = XVCLK / pre_div`, 4-13.5 MHz; `VCO = REFIN x multiplier`,
 /// 150-500 MHz; `PLL_CLK = VCO / sys_div / seld5`, at most 216 MHz;
-/// `SYSCLK = PLL_CLK / 4`; `PCLK = PLL_CLK / 2 / pclk_div`.
+/// `SYSCLK = PLL_CLK / 4`; `PCLK = PLL_CLK / 2 / pclk_div`, where the DS
+/// leaves the divider's encoding open. Measured on an ESP32-CAM (PCNT on
+/// PCLK, 10 MHz XVCLK): 8, 10 and 12 all divide by 8 and 16 by 16, so only
+/// the highest set bit counts and [`Self::default_for`] uses powers of two.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Pll {
@@ -290,8 +293,11 @@ pub struct Pll {
 impl Pll {
     /// The PLL for `xclk_hz` of XVCLK.
     ///
-    /// JPEG: a 200 MHz `PLL_CLK` (160 MHz at QXGA) through `pclk_div` 10 (8),
-    /// so 50 MHz SYSCLK (40) and 10 MHz PCLK, the ESP32 I2S limit. The
+    /// JPEG: a 200 MHz `PLL_CLK` (160 MHz at QXGA) through `pclk_div` 16 (8),
+    /// so 50 MHz SYSCLK (40) and a 6.25 MHz PCLK (10), within the ESP32 I2S
+    /// camera limit of 10 MHz (fI2S 80 MHz >= 8 x PCLK, TRM v5.9 §22.3).
+    /// Measured: the 6.25 MHz PCLK keeps the frame rate of 12.5 MHz from VGA
+    /// to UXGA (JPEG leaves the sensor in bursts). The
     /// largest pre-divider that keeps REFIN at 4-13.5 MHz and the multiplier
     /// at most 31 is used; at 20 MHz that is esp32-camera's `/3 x 30`.
     /// Raw formats: esp32-camera's fixed values, tuned for 16 MHz XVCLK.
@@ -301,7 +307,7 @@ impl Pll {
     pub const fn default_for(xclk_hz: u32, format: PixelFormat, size: FrameSize) -> Self {
         let (multiplier, pre_div, seld5, pclk_div) = match (format, size) {
             (PixelFormat::Jpeg, FrameSize::Qxga) => jpeg_pll(xclk_hz, 160_000_000, 8),
-            (PixelFormat::Jpeg, _) => jpeg_pll(xclk_hz, 200_000_000, 10),
+            (PixelFormat::Jpeg, _) => jpeg_pll(xclk_hz, 200_000_000, 16),
             (_, FrameSize::Qqvga) => (8, 0, 0, 8),
             (_, FrameSize::Qvga | FrameSize::Cif) => (8, 0, 2, 4),
             _ => (4, 0, 2, 2),

@@ -137,14 +137,15 @@ fn jpeg_pll_is_in_datasheet_range() {
             let refin = xclk * 2 / [2, 3, 4, 6][pll.pre_div as usize];
             let vco = refin * u32::from(pll.multiplier);
             let pll_clk = vco / u32::from(pll.sys_div);
-            let pclk = pll_clk / 2 / u32::from(pll.pclk_div);
+            let pclk = pll_clk / 2 / (1 << pll.pclk_div.ilog2());
             assert!((4_000_000..=13_500_000).contains(&refin), "{xclk} {size:?}");
             assert!(
                 (150_000_000..=500_000_000).contains(&vco),
                 "{xclk} {size:?}"
             );
             assert!(pll_clk <= 216_000_000, "{xclk} {size:?}");
-            assert!(pclk.abs_diff(10_000_000) < 10, "{xclk} {size:?}");
+            assert!(pll.pclk_div.is_power_of_two(), "{xclk} {size:?}");
+            assert!((5_000_000..=10_000_010).contains(&pclk), "{xclk} {size:?}");
         }
     }
     // esp32-camera's 20 MHz values; 10 MHz takes /1.5.
