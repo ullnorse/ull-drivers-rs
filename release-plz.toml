@@ -2,3 +2,12 @@
 changelog_update = true
 git_release_enable = true
 semver_check = true
+
+# Not released until the owner decides: proven on an ESP32-CAM, API may move.
+[[package]]
+name = "ull-ov2640"
+release = false
+
+[[package]]
+name = "ull-ov3660"
+release = false
