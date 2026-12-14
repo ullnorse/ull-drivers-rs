@@ -12,8 +12,7 @@ async fn start<I2C: I2c, D: DelayNs>(
     delay: &mut D,
 ) -> ull_ov2640::Result<Ov2640<I2C>, I2C::Error> {
     let mut camera = Ov2640::new(i2c);
-    let id = camera.read_id().await?;
-    let _version = id.product_low;
+    camera.read_id().await?;
     let config = Config {
         format: PixelFormat::Jpeg,
         size: FrameSize::Svga,

@@ -32,7 +32,7 @@ camera.set_quality(10).await?;
   ("DS"): SCCB format (§6.2), power-up timing (§2.4), reset (§2.5), PLL
   (figure 2-7, table 2-9), register tables (chapter 7).
 - [espressif/esp32-camera] `sensors/ov3660.c` and `ov3660_settings.h`
-  (Apache-2.0; the driver itself is MIT, from OpenMV) for every value the DS
+  (Apache-2.0; the driver itself is MIT, from `OpenMV`) for every value the DS
   does not document.
 
 ## UNVERIFIED

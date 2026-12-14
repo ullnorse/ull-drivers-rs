@@ -457,6 +457,10 @@ where
 /// assert!(writes.contains(&(0x51, 0x90)) && writes.contains(&(0x5C, 0x05)));
 /// ```
 #[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "each register takes the low byte of its field"
+)]
 pub const fn window_writes(size: FrameSize) -> [RegWrite; 10] {
     let win = size.window();
     let (out_w, out_h) = size.dimensions();
@@ -572,10 +576,11 @@ pub(crate) const fn format_reset(format: PixelFormat) -> u8 {
 /// `ov2640_settings_to_uxga` (Apache-2.0); its values are the sensor-window
 /// part of AN 13.2 (SVGA) and AN 13.1.2 (UXGA). `HSIZE8`/`VSIZE8`
 /// (`0xC0`/`0xC1`) are the read-out size / 8, `SIZEL` (`0x8C`) its low bits,
-/// `CTRL2` (`0x86`) `0x3D` enables DCW, SDE, UV_ADJ, UV_AVG and CMX, `CTRLI`
+/// `CTRL2` (`0x86`) `0x3D` enables DCW, SDE, `UV_ADJ`, `UV_AVG` and CMX, `CTRLI`
 /// (`0x50`) bit 7 is `LP_DP` (DS Table 12). UNVERIFIED for UXGA: AN 13.1.2
 /// writes `0x86 = 0x1D`, without DCW; esp32-camera turns DCW on so the zoom
 /// scaler works in both read-outs.
+#[must_use]
 pub const fn sensor_mode_writes(mode: SensorMode) -> &'static [RegWrite] {
     match mode {
         SensorMode::Svga => &[

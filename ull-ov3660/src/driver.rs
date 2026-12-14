@@ -231,7 +231,7 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     ///
     /// Cancel-safe: one register write.
     pub async fn set_contrast(&mut self, level: i8) -> Result<(), I2C::Error> {
-        let gain = (level.clamp(-3, 3) + 4) as u8 * 8;
+        let gain = (level.clamp(-3, 3) + 4).unsigned_abs() * 8;
         self.write_reg(SDE_CONTRAST, gain).await
     }
 
@@ -245,7 +245,7 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
     ///
     /// Not cancel-safe: call it again after a drop.
     pub async fn set_saturation(&mut self, level: i8) -> Result<(), I2C::Error> {
-        let row = SATURATION[(level.clamp(-4, 4) + 4) as usize];
+        let row = SATURATION[usize::from((level.clamp(-4, 4) + 4).unsigned_abs())];
         for (reg, value) in (CMX1..).zip(row) {
             self.write_reg(reg, value).await?;
         }

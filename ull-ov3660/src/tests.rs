@@ -102,7 +102,7 @@ fn window_matches_esp32_camera_for_uxga() {
         writes
             .iter()
             .enumerate()
-            .all(|(i, &(reg, _))| reg == 0x3800 + i as u16)
+            .all(|(i, &(reg, _))| usize::from(reg) == 0x3800 + i)
     );
     assert_eq!(writes.map(|(_, v)| v), expected);
 }
@@ -135,9 +135,9 @@ fn jpeg_pll_is_in_datasheet_range() {
         for size in FrameSize::ALL {
             let pll = Pll::default_for(xclk, PixelFormat::Jpeg, size);
             let refin = xclk * 2 / [2, 3, 4, 6][pll.pre_div as usize];
-            let vco = refin * pll.multiplier as u32;
-            let pll_clk = vco / pll.sys_div as u32;
-            let pclk = pll_clk / 2 / pll.pclk_div as u32;
+            let vco = refin * u32::from(pll.multiplier);
+            let pll_clk = vco / u32::from(pll.sys_div);
+            let pclk = pll_clk / 2 / u32::from(pll.pclk_div);
             assert!((4_000_000..=13_500_000).contains(&refin), "{xclk} {size:?}");
             assert!(
                 (150_000_000..=500_000_000).contains(&vco),

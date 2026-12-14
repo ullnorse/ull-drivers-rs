@@ -234,22 +234,33 @@ impl FrameSize {
     /// Window, output size, total size and ISP offset writes (DS table 7-8,
     /// `0x3800`-`0x3813`), as esp32-camera `set_framesize`.
     pub(crate) const fn window_writes(self) -> [RegWrite; 20] {
-        let r = self.ratio();
-        let (w, h) = self.dimensions();
+        let ratio = self.ratio();
+        let (width, height) = self.dimensions();
         let (total_y, offset) = if self.binning() {
-            (r.total.1 / 2 + 1, (8, 2))
+            (ratio.total.1 / 2 + 1, (8, 2))
         } else {
-            (r.total.1, (16, 6))
+            (ratio.total.1, (16, 6))
         };
         let v = [
-            r.start.0, r.start.1, r.end.0, r.end.1, w, h, r.total.0, total_y, offset.0, offset.1,
+            ratio.start.0,
+            ratio.start.1,
+            ratio.end.0,
+            ratio.end.1,
+            width,
+            height,
+            ratio.total.0,
+            total_y,
+            offset.0,
+            offset.1,
         ];
         let mut out = [(0, 0); 20];
         let mut i = 0;
         while i < 10 {
             let [hi, lo] = v[i].to_be_bytes();
-            out[2 * i] = (0x3800 + 2 * i as u16, hi);
-            out[2 * i + 1] = (0x3801 + 2 * i as u16, lo);
+            #[allow(clippy::cast_possible_truncation, reason = "i < 10")]
+            let reg = 0x3800 + 2 * i as u16;
+            out[2 * i] = (reg, hi);
+            out[2 * i + 1] = (reg + 1, lo);
             i += 1;
         }
         out
@@ -279,7 +290,7 @@ pub struct Pll {
 impl Pll {
     /// The PLL for `xclk_hz` of XVCLK.
     ///
-    /// JPEG: a 200 MHz PLL_CLK (160 MHz at QXGA) through `pclk_div` 10 (8),
+    /// JPEG: a 200 MHz `PLL_CLK` (160 MHz at QXGA) through `pclk_div` 10 (8),
     /// so 50 MHz SYSCLK (40) and 10 MHz PCLK, the ESP32 I2S limit. The
     /// largest pre-divider that keeps REFIN at 4-13.5 MHz and the multiplier
     /// at most 31 is used; at 20 MHz that is esp32-camera's `/3 x 30`.
@@ -318,21 +329,26 @@ impl Pll {
     }
 }
 
-/// `(multiplier, pre_div, seld5, pclk_div)` for a `vco_hz` PLL_CLK: the
+/// `(multiplier, pre_div, seld5, pclk_div)` for a `vco_hz` `PLL_CLK`: the
 /// largest pre-divider (DS table 2-9: /3, /2, /1.5, /1, in halves) with
 /// REFIN at least 4 MHz and a multiplier of at most 31.
 const fn jpeg_pll(xclk_hz: u32, vco_hz: u32, pclk_div: u8) -> (u8, u8, u8, u8) {
     let mut pre_div = 3;
     loop {
-        let refin = xclk_hz as u64 * 2 / [2, 3, 4, 6][pre_div] as u64;
+        let refin = xclk_hz as u64 * 2 / [2u64, 3, 4, 6][pre_div];
         let multiplier = (vco_hz as u64 + refin / 2) / refin;
         if pre_div == 0 || (refin >= 4_000_000 && refin <= 13_500_000 && multiplier <= 31) {
-            let multiplier = if multiplier > 31 {
-                31
-            } else {
-                multiplier as u8
-            };
-            return (multiplier, pre_div as u8, 0, pclk_div);
+            #[allow(clippy::cast_possible_truncation, reason = "both are at most 31")]
+            return (
+                if multiplier > 31 {
+                    31
+                } else {
+                    multiplier as u8
+                },
+                pre_div as u8,
+                0,
+                pclk_div,
+            );
         }
         pre_div -= 1;
     }
