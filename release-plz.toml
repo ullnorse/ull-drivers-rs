@@ -2,3 +2,8 @@
 changelog_update = true
 git_release_enable = true
 semver_check = true
+
+# Not released until proven on a real motor.
+[[package]]
+name = "ull-l298n"
+release = false

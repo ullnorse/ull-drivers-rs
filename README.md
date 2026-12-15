@@ -10,12 +10,13 @@ for normal use, plus raw register access for experimenting with the device.
 
 ## Crates
 
-All nine crates are published on crates.io at `0.1`:
+Nine crates are published on crates.io at `0.1`; `ull-l298n` is not published yet:
 
 | Crate | Device | Bus | crates.io |
 |---|---|---|---|
 | [`ull-bmp580`](ull-bmp580) | Bosch BMP580 pressure and temperature sensor | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-bmp580.svg)](https://crates.io/crates/ull-bmp580) |
 | [`ull-gc9a01`](ull-gc9a01) | GalaxyCore GC9A01 round TFT (1.28", 240×240), optional `embedded-graphics-core` | SPI | [![Crates.io](https://img.shields.io/crates/v/ull-gc9a01.svg)](https://crates.io/crates/ull-gc9a01) |
+| [`ull-l298n`](ull-l298n) | ST L298N dual H-bridge DC motor driver | PWM | not published |
 | [`ull-lis2dw12`](ull-lis2dw12) | ST LIS2DW12 accelerometer | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-lis2dw12.svg)](https://crates.io/crates/ull-lis2dw12) |
 | [`ull-max17048`](ull-max17048) | Maxim MAX17048 single-cell fuel gauge | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-max17048.svg)](https://crates.io/crates/ull-max17048) |
 | [`ull-max30101`](ull-max30101) | Maxim MAX30101 pulse oximeter and heart-rate sensor | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-max30101.svg)](https://crates.io/crates/ull-max30101) |
