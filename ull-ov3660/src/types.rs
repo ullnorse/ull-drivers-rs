@@ -166,6 +166,13 @@ const RATIO_5X4: Ratio = Ratio {
     total: (2172, 1564),
 };
 
+/// Lines added to half the full frame when binning; esp32-camera adds 1. Its
+/// 783 lines are one fewer than the auto-exposure's longest, 8 bands of 98
+/// (`0x3A0E`, `0x3A08`). Measured on an OV3660 with exposure at 784 lines:
+/// unflipped the sensor still gives 28 fps, flipped it drops every second
+/// frame until the frame is 789 lines or longer.
+const BINNING_EXTRA_LINES: u16 = 10;
+
 impl FrameSize {
     /// Every size, smallest first.
     pub const ALL: [Self; 10] = [
@@ -237,7 +244,7 @@ impl FrameSize {
         let ratio = self.ratio();
         let (width, height) = self.dimensions();
         let (total_y, offset) = if self.binning() {
-            (ratio.total.1 / 2 + 1, (8, 2))
+            (ratio.total.1 / 2 + BINNING_EXTRA_LINES, (8, 2))
         } else {
             (ratio.total.1, (16, 6))
         };

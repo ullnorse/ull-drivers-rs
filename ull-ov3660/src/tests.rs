@@ -116,7 +116,7 @@ fn binning_and_scaling() {
     assert!(!FrameSize::Qxga.binning() && !FrameSize::Qxga.scaled());
     // Binned output halves the vertical total and uses offset 8,2.
     let vga = FrameSize::Vga.window_writes();
-    assert_eq!((vga[14].1, vga[15].1), (0x03, 0x0F)); // 1564 / 2 + 1 = 783
+    assert_eq!((vga[14].1, vga[15].1), (0x03, 0x18)); // 1564 / 2 + 10 = 792
     assert_eq!((vga[17].1, vga[19].1), (8, 2));
 }
 
