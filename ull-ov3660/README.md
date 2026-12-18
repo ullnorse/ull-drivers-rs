@@ -8,8 +8,8 @@ camera sensor, as fitted to many AI-Thinker ESP32-CAM boards.
 - JPEG, YUV422, RGB565 and greyscale output.
 - QQVGA to QXGA (2048 x 1536) frame sizes, with 2x2 binning and the ISP scaler
   chosen per size.
-- JPEG quality, brightness, contrast, saturation, mirror, flip, colour bar and
-  the PLL / pixel clock.
+- JPEG quality, brightness, contrast, saturation, AE target level, sharpness,
+  de-noise, mirror, flip, colour bar and the PLL / pixel clock.
 - Bus-agnostic: any `embedded_hal_async::i2c::I2c`. Host tests run on a mock bus.
 
 The pixel bus (D0-D7, PCLK, HREF, VSYNC) and XVCLK belong to the capture
@@ -68,7 +68,7 @@ driver never sets either bit.
 | --- | --- |
 | `read_id`, `read_reg` | yes |
 | `write_reg`, `set_quality`, `set_contrast`, `set_color_bar`, `set_output_drive` | yes |
-| `init`, `set_pixel_format`, `set_frame_size`, `set_pll`, `set_brightness`, `set_saturation`, `set_mirror`, `set_flip`, `write_table` | no: call again after a drop |
+| `init`, `set_pixel_format`, `set_frame_size`, `set_pll`, `set_brightness`, `set_saturation`, `set_ae_level`, `set_sharpness`, `set_denoise`, `set_mirror`, `set_flip`, `write_table` | no: call again after a drop |
 
 [embedded-hal-async]: https://docs.rs/embedded-hal-async
 [espressif/esp32-camera]: https://github.com/espressif/esp32-camera

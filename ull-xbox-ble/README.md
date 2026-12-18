@@ -24,10 +24,10 @@ BlueZ, `bluer`, etc.).
   16/17-byte dispatcher (`XboxReport::parse_auto`)
 - Zero-dependency `Buttons` bitflags, `Dpad` hat decoder, and signed/normalized
   axis helpers
-- 8-byte / 9-byte rumble output report encoder (`Rumble`) for Report ID `0x03`
+- 8-byte / 9-byte rumble output report encoder (`Rumble`, including `tick` and `thump` presets) for Report ID `0x03`
 - Stateful integer `XboxDriveMapper` with stick/trigger deadzones, cubic-blend
-  curve, `RT - LT` / `-left_y` throttle, `B` E-stop, `X`/`Y` aux toggle, and
-  `LB`/`RB` speed limit stepping (`30..=100%`)
+  curve, `RT - LT` / `-left_y` throttle, held-`B` E-stop + rising-edge `estop_pressed`,
+  `X`/`Y` aux toggle, held-`A` momentary flash, and `LB`/`RB` speed limit stepping (`30..=100%`)
 - `no_std`, `forbid(unsafe_code)`, optional `defmt`
 
 ## Installation

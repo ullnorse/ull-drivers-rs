@@ -708,6 +708,30 @@ impl Rumble {
         }
     }
 
+    /// Short subtle haptic tick (60 ms on the weak grip motor) for gear shifts (`LB`/`RB`) or toggles.
+    ///
+    /// ```
+    /// use ull_xbox_ble::Rumble;
+    ///
+    /// assert_eq!(Rumble::tick().to_bytes(), [Rumble::ENABLE_WEAK, 0, 0, 0, 55, 6, 0, 0]);
+    /// ```
+    #[must_use]
+    pub const fn tick() -> Self {
+        Self::pulse(0, 55, 6)
+    }
+
+    /// Sharp, distinct haptic kick (120 ms on both grip motors) for emergency stop (`B`).
+    ///
+    /// ```
+    /// use ull_xbox_ble::Rumble;
+    ///
+    /// assert_eq!(Rumble::thump().to_bytes(), [Rumble::ENABLE_MAIN, 0, 0, 120, 60, 12, 0, 0]);
+    /// ```
+    #[must_use]
+    pub const fn thump() -> Self {
+        Self::pulse(120, 60, 12)
+    }
+
     /// Encodes the 8-byte GATT Output Report body for Report ID `0x03`.
     #[must_use]
     pub const fn to_bytes(self) -> [u8; Self::REPORT_LEN] {

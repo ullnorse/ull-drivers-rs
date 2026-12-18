@@ -32,8 +32,12 @@ pub struct MappedInput {
     pub turn: i16,
     /// `true` while the `B` button is held; forces `(throttle, turn)` to `(0, 0)`.
     pub emergency_stop: bool,
+    /// Rising-edge event when `B` transitions from unpressed to pressed.
+    pub estop_pressed: bool,
     /// Rising-edge event when either `X` or `Y` transitions from unpressed to pressed.
     pub toggle_aux: bool,
+    /// `true` while the `A` button is held (momentary headlight flash).
+    pub flash_momentary: bool,
     /// Active speed limit percentage (`30..=100`) after any `LB`/`RB` step.
     pub speed_percent: u8,
     /// `true` if `speed_percent` changed on this update.
@@ -48,7 +52,8 @@ pub struct MappedInput {
 /// - Trigger throttle (`RT - LT`) overriding left-stick Y (`-left_y`) when either trigger
 ///   exceeds deadzone
 /// - Rising-edge `LB` / `RB` speed limit stepping (`30..=100%`, step `10%`)
-/// - Rising-edge `X` / `Y` auxiliary toggle and held-`B` emergency stop
+/// - Rising-edge `X` / `Y` auxiliary toggle, held-`A` momentary flash, held-`B` emergency stop,
+///   and rising-edge `B` E-stop press event (`estop_pressed`)
 ///
 /// ```
 /// use ull_xbox_ble::{Buttons, XboxDriveMapper, XboxReport};
@@ -56,12 +61,20 @@ pub struct MappedInput {
 /// let mut mapper = XboxDriveMapper::new();
 /// let mut report = XboxReport::default();
 /// report.right_trigger = 1023; // full forward
-/// report.buttons = Buttons::RB; // step 50% -> 60%
+/// report.buttons = Buttons::RB | Buttons::A; // step 50% -> 60% and flash
 ///
 /// let out = mapper.update(&report);
 /// assert_eq!(out.speed_percent, 60);
 /// assert!(out.speed_changed);
+/// assert!(out.flash_momentary);
 /// assert_eq!(out.throttle, 600);
+///
+/// report.buttons = Buttons::B; // E-stop rising edge
+/// let estop = mapper.update(&report);
+/// assert!(estop.emergency_stop);
+/// assert!(estop.estop_pressed);
+/// assert!(!estop.flash_momentary);
+/// assert_eq!(estop.throttle, 0);
 /// ```
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -121,6 +134,8 @@ impl XboxDriveMapper {
         let lb_rising = b.lb() && !prev.lb();
         let rb_rising = b.rb() && !prev.rb();
         let toggle_aux = (b.x() && !prev.x()) || (b.y() && !prev.y());
+        let estop_pressed = b.b() && !prev.b();
+        let flash_momentary = b.a();
         self.prev_buttons = b;
 
         let old_speed = self.speed_percent;
@@ -143,7 +158,9 @@ impl XboxDriveMapper {
                 throttle: 0,
                 turn: 0,
                 emergency_stop: true,
+                estop_pressed,
                 toggle_aux,
+                flash_momentary,
                 speed_percent: self.speed_percent,
                 speed_changed,
             };
@@ -167,7 +184,9 @@ impl XboxDriveMapper {
             throttle,
             turn,
             emergency_stop: false,
+            estop_pressed: false,
             toggle_aux,
+            flash_momentary,
             speed_percent: self.speed_percent,
             speed_changed,
         }

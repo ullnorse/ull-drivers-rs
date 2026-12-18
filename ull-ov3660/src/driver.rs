@@ -2,10 +2,13 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::i2c::{I2c, SevenBitAddress};
 
 use crate::types::{
-    ADDRESS, CHIP_ID, CHIP_ID_HIGH, CMX1, Config, Error, FrameSize, INIT, ISP_CONTROL1, ISP_SCALE,
-    PAD_CONTROL, PixelFormat, Pll, QS, RESET_SETTLE_MS, RegWrite, Result, SATURATION,
-    SDE_BRIGHTNESS, SDE_BRIGHTNESS_NEGATIVE, SDE_CONTRAST, SDE_SIGN, SYSTEM_CTRL0, SYSTEM_RESET,
-    SYSTEM_RUN, SYSTEM_STANDBY, TEST_ENABLE, TEST_PATTERN, WAKE_SETTLE_MS, image_writes,
+    ADDRESS, AEC_BPT, AEC_BPT2, AEC_VPT_HIGH, AEC_VPT_LOW, AEC_WPT, AEC_WPT2, CHIP_ID,
+    CHIP_ID_HIGH, CIP_CTRL00, CIP_CTRL0A, CIP_CTRL0B, CIP_CTRL0C, CIP_CTRL01, CIP_CTRL08,
+    CIP_CTRL09, CIP_DENOISE_MANUAL, CIP_DNS_MAN, CIP_SHARPEN_AUTO, CIP_SHARPEN_MT1,
+    CIP_SHARPEN_MT2, CMX1, Config, Error, FrameSize, INIT, ISP_CONTROL1, ISP_SCALE, PAD_CONTROL,
+    PixelFormat, Pll, QS, RESET_SETTLE_MS, RegWrite, Result, SATURATION, SDE_BRIGHTNESS,
+    SDE_BRIGHTNESS_NEGATIVE, SDE_CONTRAST, SDE_SIGN, SYSTEM_CTRL0, SYSTEM_RESET, SYSTEM_RUN,
+    SYSTEM_STANDBY, TEST_ENABLE, TEST_PATTERN, WAKE_SETTLE_MS, image_writes,
 };
 
 /// OmniVision OV3660 embedded-hal-async 1.0 SCCB driver.
@@ -248,6 +251,93 @@ impl<I2C: I2c<SevenBitAddress>> Ov3660<I2C> {
         let row = SATURATION[usize::from((level.clamp(-4, 4) + 4).unsigned_abs())];
         for (reg, value) in (CMX1..).zip(row) {
             self.write_reg(reg, value).await?;
+        }
+        Ok(())
+    }
+
+    /// Sets the auto-exposure luminance target level, clamped to `-5..=5`
+    /// (`0` matches [`INIT`]; DS table 7-10, `0x3A0F`-`0x3A1F`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Bus`] on any bus error.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe: call it again after a drop.
+    pub async fn set_ae_level(&mut self, level: i8) -> Result<(), I2C::Error> {
+        let level = i16::from(level.clamp(-5, 5));
+        let target = (level + 5) * 10 + 5;
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "target in 5..=105"
+        )]
+        let low = (target * 23 / 25) as u8;
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "target in 5..=105"
+        )]
+        let high = (target * 27 / 25) as u8;
+        let fast_low = low >> 1;
+        let fast_high = high.saturating_mul(2);
+        self.write_table(&[
+            (AEC_WPT, high),
+            (AEC_BPT, low),
+            (AEC_WPT2, high),
+            (AEC_BPT2, low),
+            (AEC_VPT_HIGH, fast_high),
+            (AEC_VPT_LOW, fast_low),
+        ])
+        .await
+    }
+
+    /// Sets manual edge sharpness, clamped to `-3..=3` (esp32-camera
+    /// `set_sharpness`, UNVERIFIED: clears `0x5308[6]` and writes
+    /// `0x5300`-`0x5303` / `0x5309`-`0x530C`, DS table 7-22).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Bus`] on any bus error.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe: call it again after a drop.
+    pub async fn set_sharpness(&mut self, level: i8) -> Result<(), I2C::Error> {
+        let mt2 = (level.clamp(-3, 3) + 3).unsigned_abs() * 8;
+        let mt1 = mt2 + 1;
+        self.update_reg(CIP_CTRL08, CIP_SHARPEN_AUTO, false).await?;
+        self.write_table(&[
+            (CIP_CTRL00, 0x10),
+            (CIP_CTRL01, 0x10),
+            (CIP_SHARPEN_MT1, mt1),
+            (CIP_SHARPEN_MT2, mt2),
+            (CIP_CTRL09, 0x10),
+            (CIP_CTRL0A, 0x10),
+            (CIP_CTRL0B, 0x04),
+            (CIP_CTRL0C, 0x06),
+        ])
+        .await
+    }
+
+    /// Sets de-noise level, clamped to `0..=8`: `0` disables manual de-noise
+    /// (`0x5308[4] = 0`, returning to auto), `1..=8` enables manual de-noise
+    /// and writes `(level - 1) * 4` to `0x5306` (DS table 7-22).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Bus`] on any bus error.
+    ///
+    /// # Cancellation
+    ///
+    /// Not cancel-safe: call it again after a drop.
+    pub async fn set_denoise(&mut self, level: u8) -> Result<(), I2C::Error> {
+        let level = level.min(8);
+        self.update_reg(CIP_CTRL08, CIP_DENOISE_MANUAL, level > 0)
+            .await?;
+        if level > 0 {
+            self.write_reg(CIP_DNS_MAN, (level - 1) * 4).await?;
         }
         Ok(())
     }

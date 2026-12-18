@@ -40,7 +40,8 @@ pub(crate) const TIMING_REG20: u16 = 0x3820;
 /// `TIMING TC REG21`: bit 5 compression enable, bit 2 ISP mirror, bit 1
 /// sensor mirror, bit 0 horizontal binning (DS table 7-8).
 pub(crate) const TIMING_REG21: u16 = 0x3821;
-/// `ISP CONTROL 01`: bit 5 scale enable (DS table 7-20).
+/// `ISP CONTROL 01`: bit 7 SDE enable, bit 5 scale enable, bit 1 UV average,
+/// bit 0 AWB enable (DS table 7-20).
 pub(crate) const ISP_CONTROL1: u16 = 0x5001;
 pub(crate) const ISP_SCALE: u8 = 0x20;
 /// `COMPRESSION CTRL07` bits 5:0: JPEG quantization scale (DS table 7-16).
@@ -48,6 +49,26 @@ pub(crate) const QS: u16 = 0x4407;
 /// `PRE ISP TEST SETTING 1`: bit 7 test (colour bar) enable (DS table 7-20).
 pub(crate) const TEST_PATTERN: u16 = 0x503D;
 pub(crate) const TEST_ENABLE: u8 = 0x80;
+/// `AEC CTRL0F..1F`: auto-exposure target, stable, and fast zones (DS table 7-10).
+pub(crate) const AEC_WPT: u16 = 0x3A0F;
+pub(crate) const AEC_BPT: u16 = 0x3A10;
+pub(crate) const AEC_VPT_HIGH: u16 = 0x3A11;
+pub(crate) const AEC_WPT2: u16 = 0x3A1B;
+pub(crate) const AEC_BPT2: u16 = 0x3A1E;
+pub(crate) const AEC_VPT_LOW: u16 = 0x3A1F;
+/// `CIP CTRL` (`0x5300`-`0x530C`): edge sharpness and de-noise (DS table 7-22).
+pub(crate) const CIP_CTRL00: u16 = 0x5300;
+pub(crate) const CIP_CTRL01: u16 = 0x5301;
+pub(crate) const CIP_SHARPEN_MT1: u16 = 0x5302;
+pub(crate) const CIP_SHARPEN_MT2: u16 = 0x5303;
+pub(crate) const CIP_DNS_MAN: u16 = 0x5306;
+pub(crate) const CIP_CTRL08: u16 = 0x5308;
+pub(crate) const CIP_SHARPEN_AUTO: u8 = 0x40;
+pub(crate) const CIP_DENOISE_MANUAL: u8 = 0x10;
+pub(crate) const CIP_CTRL09: u16 = 0x5309;
+pub(crate) const CIP_CTRL0A: u16 = 0x530A;
+pub(crate) const CIP_CTRL0B: u16 = 0x530B;
+pub(crate) const CIP_CTRL0C: u16 = 0x530C;
 /// `SDE CTRL6`: Y gain for contrast (DS table 7-25, default `0x20`).
 pub(crate) const SDE_CONTRAST: u16 = 0x5586;
 /// `SDE CTRL7`: Y bright for contrast (DS table 7-25).

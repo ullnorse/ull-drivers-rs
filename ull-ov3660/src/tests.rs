@@ -177,17 +177,132 @@ fn output_drive() {
 #[test]
 fn sde_controls() {
     let tx = [
+        // set_brightness(-2)
         w(0x5587, 0x20),
         r(0x5588, 0x01),
         w(0x5588, 0x09),
+        // set_brightness(0) clears negative sign bit while preserving bit 0
+        w(0x5587, 0x00),
+        r(0x5588, 0x09),
+        w(0x5588, 0x01),
+        // set_brightness(10) clamps to +3 (0x30), sign bit cleared
+        w(0x5587, 0x30),
+        r(0x5588, 0x01),
+        w(0x5588, 0x01),
+        // set_brightness(-10) clamps to -3 (0x30), sign bit set
+        w(0x5587, 0x30),
+        r(0x5588, 0x01),
+        w(0x5588, 0x09),
+        // set_contrast(9) clamps to +3 (0x38), 0 -> 0x20, -9 clamps to -3 (0x08)
         w(0x5586, 0x38),
+        w(0x5586, 0x20),
+        w(0x5586, 0x08),
+        // set_quality(200) clamps to 63
         w(0x4407, 63),
     ];
     let mut camera = Ov3660::new(I2cMock::new(&tx));
     block_on(async {
         camera.set_brightness(-2).await.unwrap();
+        camera.set_brightness(0).await.unwrap();
+        camera.set_brightness(10).await.unwrap();
+        camera.set_brightness(-10).await.unwrap();
         camera.set_contrast(9).await.unwrap();
+        camera.set_contrast(0).await.unwrap();
+        camera.set_contrast(-9).await.unwrap();
         camera.set_quality(200).await.unwrap();
+    });
+    camera.release().done();
+}
+
+#[test]
+fn init_enables_sde_brightness_and_contrast_and_mode_preserves_sde() {
+    let isp = INIT.iter().rfind(|w| w.0 == 0x5001).unwrap().1;
+    let sde = INIT.iter().rfind(|w| w.0 == 0x5580).unwrap().1;
+    assert_ne!(isp & 0x80, 0, "0x5001[7] SDE enable must be set in INIT");
+    assert_ne!(
+        sde & 0x04,
+        0,
+        "0x5580[2] brightness/contrast enable must be set in INIT"
+    );
+
+    // apply_mode only toggles bit 5 (scale) on 0x5001, keeping bit 7 (SDE) intact
+    let tx = mode(FrameSize::Xga, PixelFormat::Jpeg, isp);
+    assert!(tx.contains(&w(0x5001, isp & !0x20)));
+    let mut camera = Ov3660::new(I2cMock::new(&tx));
+    block_on(camera.set_frame_size(&mut NoopDelay, FrameSize::Xga)).unwrap();
+    camera.release().done();
+}
+
+#[test]
+fn saturation_writes_cmx_matrix_and_clamps() {
+    use crate::types::SATURATION;
+
+    let mut tx = Vec::new();
+    for row in [SATURATION[0], SATURATION[4], SATURATION[8]] {
+        for (reg, &val) in (0x5381..).zip(row.iter()) {
+            tx.push(w(reg, val));
+        }
+    }
+    let mut camera = Ov3660::new(I2cMock::new(&tx));
+    block_on(async {
+        camera.set_saturation(-9).await.unwrap();
+        camera.set_saturation(0).await.unwrap();
+        camera.set_saturation(9).await.unwrap();
+    });
+    camera.release().done();
+}
+
+#[test]
+fn ae_level_sharpness_and_denoise() {
+    let tx = [
+        // set_ae_level(0) matches INIT's 0x3A0F..=0x3A1F target values
+        w(0x3A0F, 0x3B),
+        w(0x3A10, 0x32),
+        w(0x3A1B, 0x3B),
+        w(0x3A1E, 0x32),
+        w(0x3A11, 0x76),
+        w(0x3A1F, 0x19),
+        // set_ae_level(-9) clamps to -5 (target = 5)
+        w(0x3A0F, 5),
+        w(0x3A10, 4),
+        w(0x3A1B, 5),
+        w(0x3A1E, 4),
+        w(0x3A11, 10),
+        w(0x3A1F, 2),
+        // set_ae_level(9) clamps to +5 (target = 105)
+        w(0x3A0F, 113),
+        w(0x3A10, 96),
+        w(0x3A1B, 113),
+        w(0x3A1E, 96),
+        w(0x3A11, 226),
+        w(0x3A1F, 48),
+        // set_sharpness(1): clears 0x5308[6], writes mt1=0x21, mt2=0x20
+        r(0x5308, 0x50),
+        w(0x5308, 0x10),
+        w(0x5300, 0x10),
+        w(0x5301, 0x10),
+        w(0x5302, 0x21),
+        w(0x5303, 0x20),
+        w(0x5309, 0x10),
+        w(0x530A, 0x10),
+        w(0x530B, 0x04),
+        w(0x530C, 0x06),
+        // set_denoise(0): clears 0x5308[4]
+        r(0x5308, 0x10),
+        w(0x5308, 0x00),
+        // set_denoise(12) clamps to 8: sets 0x5308[4] and writes 0x5306 = 0x1C
+        r(0x5308, 0x00),
+        w(0x5308, 0x10),
+        w(0x5306, 0x1C),
+    ];
+    let mut camera = Ov3660::new(I2cMock::new(&tx));
+    block_on(async {
+        camera.set_ae_level(0).await.unwrap();
+        camera.set_ae_level(-9).await.unwrap();
+        camera.set_ae_level(9).await.unwrap();
+        camera.set_sharpness(1).await.unwrap();
+        camera.set_denoise(0).await.unwrap();
+        camera.set_denoise(12).await.unwrap();
     });
     camera.release().done();
 }

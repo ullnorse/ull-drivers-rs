@@ -278,6 +278,25 @@ fn rumble_encoding_matches_xbox_report_id_3() {
         loop_count: 2,
     };
     assert_eq!(full.to_bytes(), [0x0F, 10, 20, 255, 128, 50, 5, 2]);
+
+    let tick = const { Rumble::tick() };
+    assert_eq!(tick, Rumble::pulse(0, 55, 6));
+    assert_eq!(tick.to_bytes(), [Rumble::ENABLE_WEAK, 0, 0, 0, 55, 6, 0, 0]);
+    assert_eq!(
+        tick.to_bytes_with_id(),
+        [0x03, Rumble::ENABLE_WEAK, 0, 0, 0, 55, 6, 0, 0]
+    );
+
+    let thump = const { Rumble::thump() };
+    assert_eq!(thump, Rumble::pulse(120, 60, 12));
+    assert_eq!(
+        thump.to_bytes(),
+        [Rumble::ENABLE_MAIN, 0, 0, 120, 60, 12, 0, 0]
+    );
+    assert_eq!(
+        thump.to_bytes_with_id(),
+        [0x03, Rumble::ENABLE_MAIN, 0, 0, 120, 60, 12, 0, 0]
+    );
 }
 
 #[test]
@@ -299,7 +318,9 @@ fn mapper_deadzones_and_smooth_curve() {
             throttle: 0,
             turn: 0,
             emergency_stop: false,
+            estop_pressed: false,
             toggle_aux: false,
+            flash_momentary: false,
             speed_percent: 100,
             speed_changed: false,
         }
@@ -409,21 +430,76 @@ fn mapper_lb_rb_speed_edges_clamping_aux_and_estop() {
     assert!(mapper.update(&report).toggle_aux);
     assert!(!mapper.update(&report).toggle_aux);
 
-    // B held forces (0, 0) emergency stop
+    // B held forces (0, 0) emergency stop; estop_pressed fires only on rising edge
     report.left_x = 0xFFFF;
     report.right_trigger = 1023;
     report.buttons = Buttons::B;
     let estop = mapper.update(&report);
     assert!(estop.emergency_stop);
+    assert!(estop.estop_pressed);
+    assert!(!estop.flash_momentary);
     assert_eq!(estop.throttle, 0);
     assert_eq!(estop.turn, 0);
+
+    let estop_held = mapper.update(&report);
+    assert!(estop_held.emergency_stop);
+    assert!(!estop_held.estop_pressed);
 
     // Releasing B restores drive output
     report.buttons = Buttons::NONE;
     let resumed = mapper.update(&report);
     assert!(!resumed.emergency_stop);
+    assert!(!resumed.estop_pressed);
     assert_eq!(resumed.throttle, 300);
     assert_eq!(resumed.turn, 300);
+}
+
+#[test]
+fn mapper_flash_momentary_and_estop_edge() {
+    let mut mapper = XboxDriveMapper::new();
+
+    // Holding A keeps flash_momentary true every frame without affecting drive or aux
+    let mut report = XboxReport {
+        buttons: Buttons::A,
+        ..XboxReport::default()
+    };
+    let f1 = mapper.update(&report);
+    assert!(f1.flash_momentary);
+    assert!(!f1.toggle_aux);
+    assert!(!f1.emergency_stop);
+    assert!(!f1.estop_pressed);
+
+    let f2 = mapper.update(&report);
+    assert!(f2.flash_momentary);
+
+    // A + B held simultaneously: flash_momentary remains true, estop_pressed fires once
+    report.buttons = Buttons::A | Buttons::B;
+    report.right_trigger = 1023;
+    let ab1 = mapper.update(&report);
+    assert!(ab1.flash_momentary);
+    assert!(ab1.emergency_stop);
+    assert!(ab1.estop_pressed);
+    assert_eq!(ab1.throttle, 0);
+
+    let ab2 = mapper.update(&report);
+    assert!(ab2.flash_momentary);
+    assert!(ab2.emergency_stop);
+    assert!(!ab2.estop_pressed);
+
+    // Release A while keeping B held
+    report.buttons = Buttons::B;
+    let b_only = mapper.update(&report);
+    assert!(!b_only.flash_momentary);
+    assert!(b_only.emergency_stop);
+    assert!(!b_only.estop_pressed);
+
+    // reset_edges() allows estop_pressed to fire again on next press
+    report.buttons = Buttons::NONE;
+    let _ = mapper.update(&report);
+    report.buttons = Buttons::B;
+    assert!(mapper.update(&report).estop_pressed);
+    mapper.reset_edges();
+    assert!(mapper.update(&report).estop_pressed);
 }
 
 #[test]
