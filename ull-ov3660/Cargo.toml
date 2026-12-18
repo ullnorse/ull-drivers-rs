@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 description = "no_std embedded-hal-async 1.0 SCCB driver for the OmniVision OV3660 camera sensor"
 license.workspace = true
+publish.workspace = true
 repository.workspace = true
 readme = "README.md"
 rust-version.workspace = true
