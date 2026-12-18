@@ -13,6 +13,7 @@ members = [
     "ull-sht4x",
     "ull-ssd1306",
     "ull-ssd1681",
+    "ull-xbox-ble",
 ]
 
 [workspace.package]

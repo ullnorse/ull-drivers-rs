@@ -1,0 +1,26 @@
+[package]
+name = "ull-xbox-ble"
+version = "0.1.0"
+edition.workspace = true
+description = "Pure no_std BLE HOGP parser, advertising matcher, rumble encoder, and drive mapper for Xbox Wireless Controllers"
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+readme = "README.md"
+rust-version.workspace = true
+keywords = ["xbox", "ble", "hid", "gamepad", "no-std"]
+categories = ["embedded", "hardware-support", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true
+
+[dependencies]
+defmt = { workspace = true, optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt"]

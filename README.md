@@ -10,7 +10,7 @@ for normal use, plus raw register access for experimenting with the device.
 
 ## Crates
 
-Nine crates are published on crates.io at `0.1`; `ull-l298n`, `ull-ov2640` and `ull-ov3660` are not published yet:
+Nine crates are published on crates.io at `0.1`; `ull-l298n`, `ull-ov2640`, `ull-ov3660` and `ull-xbox-ble` are not published yet:
 
 | Crate | Device | Bus | crates.io |
 |---|---|---|---|
@@ -26,6 +26,7 @@ Nine crates are published on crates.io at `0.1`; `ull-l298n`, `ull-ov2640` and `
 | [`ull-sht4x`](ull-sht4x) | Sensirion SHT4x (SHT40) humidity and temperature | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-sht4x.svg)](https://crates.io/crates/ull-sht4x) |
 | [`ull-ssd1306`](ull-ssd1306) | SSD1306 OLED, optional `embedded-graphics-core` | I2C | [![Crates.io](https://img.shields.io/crates/v/ull-ssd1306.svg)](https://crates.io/crates/ull-ssd1306) |
 | [`ull-ssd1681`](ull-ssd1681) | SSD1681 e-paper (Good Display GDEY0154D67, 200×200), optional `embedded-graphics-core` | SPI | [![Crates.io](https://img.shields.io/crates/v/ull-ssd1681.svg)](https://crates.io/crates/ull-ssd1681) |
+| [`ull-xbox-ble`](ull-xbox-ble) | Xbox Wireless Controller BLE HOGP parser, adv matcher, rumble & drive mapper | BLE HOGP | not published |
 
 ## Try it in jumperwire.dev
 

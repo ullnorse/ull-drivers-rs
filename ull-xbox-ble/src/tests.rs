@@ -1,0 +1,453 @@
+extern crate std;
+
+use crate::{
+    AdvInfo, BATTERY_LEVEL_UUID, BATTERY_SERVICE_UUID, Buttons, CCCD_UUID, DEFAULT_SPEED_PERCENT,
+    Dpad, GAP_APPEARANCE_GAMEPAD, HID_CONTROL_POINT_UUID, HID_INFORMATION_UUID,
+    HID_PROTOCOL_MODE_UUID, HID_REPORT_MAP_UUID, HID_REPORT_UUID, HID_SERVICE_UUID,
+    MAX_SPEED_PERCENT, MICROSOFT_COMPANY_ID, MIN_SPEED_PERCENT, MappedInput, ParseError,
+    REPORT_REFERENCE_UUID, Rumble, XboxDriveMapper, XboxReport, is_xbox_advertisement,
+    parse_adv_info,
+};
+
+fn centered_body() -> [u8; 16] {
+    let mut b = [0u8; 16];
+    b[0..2].copy_from_slice(&0x8000u16.to_le_bytes());
+    b[2..4].copy_from_slice(&0x8000u16.to_le_bytes());
+    b[4..6].copy_from_slice(&0x8000u16.to_le_bytes());
+    b[6..8].copy_from_slice(&0x8000u16.to_le_bytes());
+    b
+}
+
+#[test]
+fn hogp_uuid_constants_match_spec() {
+    assert_eq!(HID_SERVICE_UUID, 0x1812);
+    assert_eq!(HID_INFORMATION_UUID, 0x2A4A);
+    assert_eq!(HID_REPORT_MAP_UUID, 0x2A4B);
+    assert_eq!(HID_CONTROL_POINT_UUID, 0x2A4C);
+    assert_eq!(HID_REPORT_UUID, 0x2A4D);
+    assert_eq!(HID_PROTOCOL_MODE_UUID, 0x2A4E);
+    assert_eq!(CCCD_UUID, 0x2902);
+    assert_eq!(REPORT_REFERENCE_UUID, 0x2908);
+    assert_eq!(BATTERY_SERVICE_UUID, 0x180F);
+    assert_eq!(BATTERY_LEVEL_UUID, 0x2A19);
+    assert_eq!(GAP_APPEARANCE_GAMEPAD, 0x03C4);
+    assert_eq!(MICROSOFT_COMPANY_ID, 0x0006);
+}
+
+#[test]
+fn adv_matches_hid_plus_appearance_or_microsoft_or_name() {
+    // HID + Gamepad Appearance (standard initial ADV)
+    let adv_hid_gamepad = [
+        0x02, 0x01, 0x06, // Flags
+        0x03, 0x03, 0x12, 0x18, // Complete UUID16: 0x1812
+        0x03, 0x19, 0xC4, 0x03, // Appearance: 0x03C4
+    ];
+    assert!(is_xbox_advertisement(&adv_hid_gamepad));
+
+    // Incomplete HID UUID16 + Microsoft Manufacturer Data
+    let adv_hid_ms = [
+        0x05, 0x02, 0x0F, 0x18, 0x12, 0x18, // Incomplete UUID16: 0x180F, 0x1812
+        0x05, 0xFF, 0x06, 0x00, 0x03, 0x00, // Manufacturer: Microsoft 0x0006
+    ];
+    assert!(is_xbox_advertisement(&adv_hid_ms));
+
+    // Gamepad Appearance + case-insensitive Shortened Local Name containing "Xbox"
+    let adv_appearance_name = [
+        0x03, 0x19, 0xC4, 0x03, // Appearance: 0x03C4
+        0x09, 0x08, b'm', b'y', b' ', b'x', b'B', b'o', b'X', b'!',
+    ];
+    assert!(is_xbox_advertisement(&adv_appearance_name));
+}
+
+#[test]
+fn adv_scan_response_split_and_non_xbox_rejection() {
+    // Initial ADV has only HID service UUID
+    let adv_only_hid = [0x03, 0x03, 0x12, 0x18];
+    assert!(!is_xbox_advertisement(&adv_only_hid));
+
+    // Scan response has Complete Local Name "Xbox Wireless Controller"
+    let mut scan_rsp = [0u8; 26];
+    let name = b"Xbox Wireless Controller";
+    scan_rsp[0] = (name.len() + 1) as u8;
+    scan_rsp[1] = 0x09;
+    scan_rsp[2..].copy_from_slice(name);
+    assert!(!is_xbox_advertisement(&scan_rsp));
+
+    let combined = parse_adv_info(&adv_only_hid).merge(parse_adv_info(&scan_rsp));
+    assert_eq!(
+        combined,
+        AdvInfo {
+            has_hid_service: true,
+            is_gamepad_appearance: false,
+            is_microsoft: false,
+            is_xbox_name: true,
+        }
+    );
+    assert!(combined.is_xbox());
+
+    // Generic HID keyboard (not gamepad, not Microsoft, not Xbox)
+    let keyboard = [
+        0x03, 0x03, 0x12, 0x18, // HID
+        0x03, 0x19, 0xC1, 0x03, // Keyboard appearance 0x03C1
+        0x09, 0x09, b'K', b'e', b'y', b'b', b'o', b'a', b'r', b'd',
+    ];
+    assert!(!is_xbox_advertisement(&keyboard));
+
+    // Non-Microsoft vendor with Gamepad appearance and non-Xbox name
+    let other_pad = [
+        0x03, 0x19, 0xC4, 0x03, // Gamepad
+        0x05, 0xFF, 0x4C, 0x00, 0x01, 0x02, // Apple 0x004C
+        0x07, 0x09, b'8', b'B', b'i', b't', b'D', b'o',
+    ];
+    assert!(!is_xbox_advertisement(&other_pad));
+}
+
+#[test]
+fn adv_parser_handles_malformed_and_truncated_buffers_safely() {
+    assert_eq!(parse_adv_info(&[]), AdvInfo::default());
+    assert_eq!(
+        parse_adv_info(&[0x00, 0x03, 0x12, 0x18]),
+        AdvInfo::default()
+    );
+    assert_eq!(parse_adv_info(&[0xFF]), AdvInfo::default());
+    assert_eq!(
+        parse_adv_info(&[0x05, 0x03, 0x12, 0x18]),
+        AdvInfo::default()
+    );
+    assert_eq!(parse_adv_info(&[0x02, 0x19, 0xC4]), AdvInfo::default()); // truncated appearance
+    assert_eq!(parse_adv_info(&[0x02, 0xFF, 0x06]), AdvInfo::default()); // truncated msd
+    // Odd-length UUID list before valid Appearance + Name
+    let odd_uuid_then_valid = [
+        0x04, 0x03, 0x12, 0x18,
+        0xAA, // 3 bytes payload -> 0x1812 parsed, trailing 0xAA ignored
+        0x03, 0x19, 0xC4, 0x03, // Gamepad appearance
+        0x00, // early padding terminator
+        0x05, 0x09, b'X', b'b', b'o', b'x', // ignored after 0x00 terminator
+    ];
+    let info = parse_adv_info(&odd_uuid_then_valid);
+    assert!(info.has_hid_service);
+    assert!(info.is_gamepad_appearance);
+    assert!(!info.is_xbox_name);
+    assert!(info.is_xbox());
+}
+
+#[test]
+fn report_parse_rejects_invalid_lengths_and_ids() {
+    assert_eq!(
+        XboxReport::parse(&[0u8; 15]),
+        Err(ParseError::InvalidLength {
+            expected: 16,
+            actual: 15
+        })
+    );
+    assert_eq!(
+        XboxReport::parse(&[0u8; 17]),
+        Err(ParseError::InvalidLength {
+            expected: 16,
+            actual: 17
+        })
+    );
+    assert_eq!(
+        XboxReport::parse_with_id(&[0u8; 16]),
+        Err(ParseError::InvalidLength {
+            expected: 17,
+            actual: 16
+        })
+    );
+    let mut bad_id = [0u8; 17];
+    bad_id[0] = 0x02;
+    assert_eq!(
+        XboxReport::parse_with_id(&bad_id),
+        Err(ParseError::InvalidReportId(0x02))
+    );
+}
+
+#[test]
+fn report_parse_axes_triggers_and_with_id() {
+    let mut body = [0u8; 16];
+    body[0..2].copy_from_slice(&0x0000u16.to_le_bytes()); // left_x full left
+    body[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes()); // left_y full down
+    body[4..6].copy_from_slice(&0x8000u16.to_le_bytes()); // right_x center
+    body[6..8].copy_from_slice(&0x4000u16.to_le_bytes()); // right_y half up
+    body[8..10].copy_from_slice(&0xFC00u16.to_le_bytes()); // upper 6 bits ignored -> 0
+    body[10..12].copy_from_slice(&0xFFFFu16.to_le_bytes()); // masked -> 1023
+
+    let r1 = XboxReport::parse(&body).unwrap();
+    assert_eq!(r1.left_x_signed(), -32768);
+    assert_eq!(r1.left_x_norm(), -1000);
+    assert_eq!(r1.left_y_signed(), 32767);
+    assert_eq!(r1.left_y_norm(), 1000);
+    assert_eq!(r1.right_x_signed(), 0);
+    assert_eq!(r1.right_x_norm(), 0);
+    assert_eq!(r1.right_y_signed(), -16384);
+    assert_eq!(r1.left_trigger, 0);
+    assert_eq!(r1.left_trigger_norm(), 0);
+    assert_eq!(r1.right_trigger, 1023);
+    assert_eq!(r1.right_trigger_norm(), 1000);
+
+    let mut with_id = [0u8; 17];
+    with_id[0] = XboxReport::REPORT_ID;
+    with_id[1..].copy_from_slice(&body);
+    assert_eq!(XboxReport::parse_with_id(&with_id).unwrap(), r1);
+}
+
+#[test]
+fn report_parse_every_dpad_and_button_bitmask() {
+    let expected_dpads = [
+        (0u8, Dpad::Center),
+        (1, Dpad::North),
+        (2, Dpad::NorthEast),
+        (3, Dpad::East),
+        (4, Dpad::SouthEast),
+        (5, Dpad::South),
+        (6, Dpad::SouthWest),
+        (7, Dpad::West),
+        (8, Dpad::NorthWest),
+        (9, Dpad::Center),
+        (0xF5, Dpad::South), // high nibble ignored
+    ];
+    for (raw, expected) in expected_dpads {
+        let mut body = centered_body();
+        body[12] = raw;
+        assert_eq!(XboxReport::parse(&body).unwrap().dpad, expected);
+    }
+
+    assert!(Dpad::NorthEast.is_up() && Dpad::NorthEast.is_right());
+    assert!(Dpad::SouthWest.is_down() && Dpad::SouthWest.is_left());
+    assert!(Dpad::Center.is_centered());
+
+    // Byte 13: A=0, B=1, X=3, Y=4, LB=6, RB=7 (gaps at 2 and 5)
+    // Byte 14: VIEW=2, MENU=3, XBOX=4, L_STICK=5, R_STICK=6 (gaps at 0, 1, 7)
+    // Byte 15: SHARE=0
+    type ButtonCheck = (usize, u8, fn(Buttons) -> bool, Buttons);
+    let checks: &[ButtonCheck] = &[
+        (13, 1 << 0, Buttons::a, Buttons::A),
+        (13, 1 << 1, Buttons::b, Buttons::B),
+        (13, 1 << 3, Buttons::x, Buttons::X),
+        (13, 1 << 4, Buttons::y, Buttons::Y),
+        (13, 1 << 6, Buttons::lb, Buttons::LB),
+        (13, 1 << 7, Buttons::rb, Buttons::RB),
+        (14, 1 << 2, Buttons::view, Buttons::VIEW),
+        (14, 1 << 3, Buttons::menu, Buttons::MENU),
+        (14, 1 << 4, Buttons::xbox, Buttons::XBOX),
+        (14, 1 << 5, Buttons::left_stick, Buttons::L_STICK),
+        (14, 1 << 6, Buttons::right_stick, Buttons::R_STICK),
+        (15, 1 << 0, Buttons::share, Buttons::SHARE),
+    ];
+
+    for &(byte_idx, mask, pred, flag) in checks {
+        let mut body = centered_body();
+        body[byte_idx] = mask;
+        let report = XboxReport::parse(&body).unwrap();
+        assert!(pred(report.buttons));
+        assert_eq!(report.buttons, flag);
+        assert_eq!(report.buttons.bits().count_ones(), 1);
+    }
+
+    // Reserved gap bits must be ignored cleanly
+    let mut gaps = centered_body();
+    gaps[13] = (1 << 2) | (1 << 5);
+    gaps[14] = (1 << 0) | (1 << 1) | (1 << 7);
+    gaps[15] = 0xFE;
+    let report = XboxReport::parse(&gaps).unwrap();
+    assert_eq!(report.buttons, Buttons::NONE);
+    assert!(report.buttons.is_empty());
+}
+
+#[test]
+fn rumble_encoding_matches_xbox_report_id_3() {
+    assert_eq!(Rumble::STOP.to_bytes(), [0; 8]);
+    assert_eq!(Rumble::STOP.to_bytes_with_id(), [3, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    let pulse = Rumble::pulse(180, 90, 20);
+    assert_eq!(pulse.to_bytes(), [0x03, 0, 0, 180, 90, 20, 0, 0]);
+    assert_eq!(
+        pulse.to_bytes_with_id(),
+        [0x03, 0x03, 0, 0, 180, 90, 20, 0, 0]
+    );
+
+    let full = Rumble {
+        enable_mask: Rumble::ENABLE_ALL,
+        left_trigger: 10,
+        right_trigger: 20,
+        strong_motor: 255,
+        weak_motor: 128,
+        duration_10ms: 50,
+        delay_10ms: 5,
+        loop_count: 2,
+    };
+    assert_eq!(full.to_bytes(), [0x0F, 10, 20, 255, 128, 50, 5, 2]);
+}
+
+#[test]
+fn mapper_deadzones_and_smooth_curve() {
+    let mut mapper = XboxDriveMapper::with_speed_percent(100);
+
+    // Within 12% stick deadzone (~3932) and 5% trigger deadzone (51)
+    let mut report = XboxReport {
+        left_x: 0x8000 + 3900,
+        left_y: 0x8000 - 3900,
+        left_trigger: 51,
+        right_trigger: 51,
+        ..XboxReport::default()
+    };
+    let out = mapper.update(&report);
+    assert_eq!(
+        out,
+        MappedInput {
+            throttle: 0,
+            turn: 0,
+            emergency_stop: false,
+            toggle_aux: false,
+            speed_percent: 100,
+            speed_changed: false,
+        }
+    );
+
+    // Half deflection on stick should be gentler than linear 500 due to (u + u^3)/2
+    report.left_x = 0x8000 + 18384; // roughly halfway outside deadzone
+    report.left_y = 0x8000;
+    let half = mapper.update(&report);
+    assert!(half.turn > 100 && half.turn < 400, "turn was {}", half.turn);
+
+    // Full right stick deflection -> +1000
+    report.left_x = 0xFFFF;
+    assert_eq!(mapper.update(&report).turn, 1000);
+    // Full left stick deflection -> -1000
+    report.left_x = 0x0000;
+    assert_eq!(mapper.update(&report).turn, -1000);
+}
+
+#[test]
+fn mapper_triggers_override_stick_and_stick_fallback() {
+    let mut mapper = XboxDriveMapper::with_speed_percent(100);
+
+    // Triggers inactive -> stick Y controls throttle (up = 0 -> +1000, down = 65535 -> -1000)
+    let mut report = XboxReport {
+        left_y: 0,
+        ..XboxReport::default()
+    };
+    assert_eq!(mapper.update(&report).throttle, 1000);
+
+    report.left_y = 65535;
+    assert_eq!(mapper.update(&report).throttle, -1000);
+
+    // Right trigger overrides stick even when stick is full reverse
+    report.right_trigger = 1023;
+    assert_eq!(mapper.update(&report).throttle, 1000);
+
+    // Left trigger reverses
+    report.right_trigger = 0;
+    report.left_trigger = 1023;
+    report.left_y = 0;
+    assert_eq!(mapper.update(&report).throttle, -1000);
+
+    // Both triggers pressed equally cancel out to 0 without falling back to left_y
+    report.right_trigger = 500;
+    report.left_trigger = 500;
+    report.left_y = 0;
+    assert_eq!(mapper.update(&report).throttle, 0);
+}
+
+#[test]
+fn mapper_lb_rb_speed_edges_clamping_aux_and_estop() {
+    let mut mapper = XboxDriveMapper::new();
+    assert_eq!(mapper.speed_percent(), DEFAULT_SPEED_PERCENT);
+
+    // Hold RB for 2 packets: steps once from 50 -> 60
+    let mut report = XboxReport {
+        buttons: Buttons::RB,
+        right_trigger: 1023,
+        ..XboxReport::default()
+    };
+    let out1 = mapper.update(&report);
+    assert_eq!(out1.speed_percent, 60);
+    assert!(out1.speed_changed);
+    assert_eq!(out1.throttle, 600);
+
+    let out2 = mapper.update(&report);
+    assert_eq!(out2.speed_percent, 60);
+    assert!(!out2.speed_changed);
+
+    // Step up to 100 and check clamp
+    for expected in [70, 80, 90, MAX_SPEED_PERCENT] {
+        report.buttons = Buttons::NONE;
+        let _ = mapper.update(&report);
+        report.buttons = Buttons::RB;
+        let out = mapper.update(&report);
+        assert_eq!(out.speed_percent, expected);
+        assert!(out.speed_changed);
+    }
+    report.buttons = Buttons::NONE;
+    let _ = mapper.update(&report);
+    report.buttons = Buttons::RB;
+    let at_max = mapper.update(&report);
+    assert_eq!(at_max.speed_percent, MAX_SPEED_PERCENT);
+    assert!(!at_max.speed_changed);
+
+    // Step down to 30 and check clamp
+    mapper.set_speed_percent(40);
+    report.buttons = Buttons::LB;
+    let down = mapper.update(&report);
+    assert_eq!(down.speed_percent, MIN_SPEED_PERCENT);
+    assert!(down.speed_changed);
+
+    report.buttons = Buttons::NONE;
+    let _ = mapper.update(&report);
+    report.buttons = Buttons::LB;
+    let at_min = mapper.update(&report);
+    assert_eq!(at_min.speed_percent, MIN_SPEED_PERCENT);
+    assert!(!at_min.speed_changed);
+
+    // Rising edge of X or Y toggles aux once per press
+    report.buttons = Buttons::X;
+    assert!(mapper.update(&report).toggle_aux);
+    assert!(!mapper.update(&report).toggle_aux);
+
+    report.buttons = Buttons::Y;
+    assert!(mapper.update(&report).toggle_aux);
+    assert!(!mapper.update(&report).toggle_aux);
+
+    // B held forces (0, 0) emergency stop
+    report.left_x = 0xFFFF;
+    report.right_trigger = 1023;
+    report.buttons = Buttons::B;
+    let estop = mapper.update(&report);
+    assert!(estop.emergency_stop);
+    assert_eq!(estop.throttle, 0);
+    assert_eq!(estop.turn, 0);
+
+    // Releasing B restores drive output
+    report.buttons = Buttons::NONE;
+    let resumed = mapper.update(&report);
+    assert!(!resumed.emergency_stop);
+    assert_eq!(resumed.throttle, 300);
+    assert_eq!(resumed.turn, 300);
+}
+
+#[test]
+fn types_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<AdvInfo>();
+    assert_send_sync::<ParseError>();
+    assert_send_sync::<Dpad>();
+    assert_send_sync::<Buttons>();
+    assert_send_sync::<XboxReport>();
+    assert_send_sync::<Rumble>();
+    assert_send_sync::<MappedInput>();
+    assert_send_sync::<XboxDriveMapper>();
+}
+
+#[cfg(feature = "defmt")]
+#[test]
+fn types_are_defmt_format() {
+    fn assert_format<T: defmt::Format>() {}
+    assert_format::<AdvInfo>();
+    assert_format::<ParseError>();
+    assert_format::<Dpad>();
+    assert_format::<Buttons>();
+    assert_format::<XboxReport>();
+    assert_format::<Rumble>();
+    assert_format::<MappedInput>();
+    assert_format::<XboxDriveMapper>();
+}
