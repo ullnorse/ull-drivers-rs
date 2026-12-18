@@ -1,7 +1,93 @@
-//! Xbox Wireless Controller BLE HOGP input report parser and rumble output encoder.
+//! Xbox Wireless Controller BLE HOGP input report parser, GATT Report Reference helpers,
+//! and rumble output encoder.
+//!
+//! Targets the 16-byte (raw GATT notification) / 17-byte (Report-ID-prefixed) BLE HOGP report
+//! layout used by Xbox Series X|S (Model 1914) and LESC-updated 5.x Xbox One S (Model 1708)
+//! controllers. Older legacy-pairing 15-byte Model 1708 firmwares are out of scope.
 
 use core::fmt;
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
+
+/// HID Protocol Mode characteristic (`0x2A4E`) value selecting Report Protocol Mode (`0x01`).
+pub const PROTOCOL_MODE_REPORT: u8 = 0x01;
+
+/// BLE GATT Report Reference (`0x2908`) report type byte for an Input Report (`0x01`).
+pub const REPORT_TYPE_INPUT: u8 = 0x01;
+
+/// BLE GATT Report Reference (`0x2908`) report type byte for an Output Report (`0x02`).
+pub const REPORT_TYPE_OUTPUT: u8 = 0x02;
+
+/// BLE GATT Report Reference (`0x2908`) report type byte for a Feature Report (`0x03`).
+pub const REPORT_TYPE_FEATURE: u8 = 0x03;
+
+/// HID report direction/category encoded in byte 1 of a BLE GATT Report Reference descriptor (`0x2908`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum ReportType {
+    /// Input report (`0x01`, controller to host).
+    Input = REPORT_TYPE_INPUT,
+    /// Output report (`0x02`, host to controller).
+    Output = REPORT_TYPE_OUTPUT,
+    /// Feature report (`0x03`, configuration/feature data).
+    Feature = REPORT_TYPE_FEATURE,
+}
+
+/// Parsed 2-byte BLE GATT Report Reference descriptor (`0x2908`: `[report_id, report_type]`).
+///
+/// ```
+/// use ull_xbox_ble::{ReportReference, ReportType};
+///
+/// let input_ref = ReportReference::parse(&[0x01, 0x01]).unwrap();
+/// assert_eq!(input_ref.id, 1);
+/// assert_eq!(input_ref.kind, ReportType::Input);
+/// assert!(input_ref.is_gamepad_input());
+///
+/// let rumble_ref = ReportReference::parse(&[0x03, 0x02]).unwrap();
+/// assert!(rumble_ref.is_rumble_output());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ReportReference {
+    /// HID Report ID (`bytes[0]`).
+    pub id: u8,
+    /// HID Report Type (`bytes[1]`).
+    pub kind: ReportType,
+}
+
+impl ReportReference {
+    /// Parses the 2-byte BLE GATT Report Reference descriptor (`0x2908`: `[report_id, report_type]`).
+    ///
+    /// Returns `None` if `bytes.len() != 2` or `bytes[1]` is not one of [`REPORT_TYPE_INPUT`] (`0x01`),
+    /// [`REPORT_TYPE_OUTPUT`] (`0x02`), or [`REPORT_TYPE_FEATURE`] (`0x03`).
+    #[must_use]
+    pub const fn parse(bytes: &[u8]) -> Option<Self> {
+        let [id, raw_kind] = *bytes else {
+            return None;
+        };
+        let kind = match raw_kind {
+            REPORT_TYPE_INPUT => ReportType::Input,
+            REPORT_TYPE_OUTPUT => ReportType::Output,
+            REPORT_TYPE_FEATURE => ReportType::Feature,
+            _ => return None,
+        };
+        Some(Self { id, kind })
+    }
+
+    /// Returns `true` when this descriptor identifies the primary Xbox gamepad Input Report
+    /// (`id == XboxReport::REPORT_ID` and `kind == ReportType::Input`).
+    #[must_use]
+    pub const fn is_gamepad_input(&self) -> bool {
+        self.id == XboxReport::REPORT_ID && matches!(self.kind, ReportType::Input)
+    }
+
+    /// Returns `true` when this descriptor identifies the Xbox rumble Output Report
+    /// (`id == Rumble::REPORT_ID` and `kind == ReportType::Output`).
+    #[must_use]
+    pub const fn is_rumble_output(&self) -> bool {
+        self.id == Rumble::REPORT_ID && matches!(self.kind, ReportType::Output)
+    }
+}
 
 /// Errors returned when parsing an Xbox BLE HID input report.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
@@ -114,11 +200,13 @@ impl Dpad {
     }
 }
 
-/// Bitmask of pressed digital buttons in an Xbox BLE Model 1914 / 1708 input report.
+/// Bitmask of pressed digital buttons in an Xbox BLE input report
+/// (Xbox Series X|S Model 1914 and LESC-updated 5.x Xbox One S Model 1708).
 ///
 /// Follows the standard Linux `hid-microsoft` / Xbox BLE HOGP bit layout across
 /// report bytes 13, 14, and 15 (including the `0x04`/`0x20` padding gaps in byte 13
-/// and the `0x01`/`0x02` gaps in byte 14).
+/// and the `0x01`/`0x02` gaps in byte 14). Older legacy-pairing 15-byte Model 1708
+/// firmwares use a different layout and are out of scope.
 #[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Buttons(u32);
@@ -315,13 +403,17 @@ impl Not for Buttons {
     }
 }
 
-/// Decoded 16-byte BLE GATT HID input report for Xbox Wireless Controllers
-/// (Series X|S Model 1914 and BLE-updated One S Model 1708, Report ID `0x01`).
+/// Decoded 16/17-byte BLE GATT HID input report for Xbox Wireless Controllers
+/// (Xbox Series X|S Model 1914 and LESC-updated 5.x Xbox One S Model 1708, Report ID `0x01`).
+///
+/// Older legacy-pairing 15-byte Model 1708 firmwares use a different report layout and are
+/// out of scope.
 ///
 /// GATT notifications on characteristic `0x2A4D` deliver the 16-byte report body
 /// **without** the leading 1-byte Report ID prefix; pass those slices to
 /// [`XboxReport::parse`]. If your BLE stack includes the leading `0x01` Report ID
-/// (17 bytes total), use [`XboxReport::parse_with_id`].
+/// (17 bytes total), use [`XboxReport::parse_with_id`], or use [`XboxReport::parse_auto`]
+/// to accept either format transparently.
 ///
 /// ```
 /// use ull_xbox_ble::{Dpad, XboxReport};
@@ -433,6 +525,22 @@ impl XboxReport {
             return Err(ParseError::InvalidReportId(data[0]));
         }
         Self::parse(&data[1..])
+    }
+
+    /// Parses either a 16-byte raw GATT Input Report notification ([`XboxReport::parse`])
+    /// or a 17-byte Report-ID-prefixed report ([`XboxReport::parse_with_id`]).
+    ///
+    /// Returns `None` for any other length (including 15-byte legacy packets or shorter Guide
+    /// reports) or when a 17-byte slice does not start with [`XboxReport::REPORT_ID`] (`0x01`).
+    #[must_use]
+    pub fn parse_auto(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() == Self::REPORT_LEN {
+            Self::parse(bytes).ok()
+        } else if bytes.len() == Self::REPORT_LEN + 1 {
+            Self::parse_with_id(bytes).ok()
+        } else {
+            None
+        }
     }
 
     /// Left stick X centered around zero (`-32768..=32767`, `0x8000` -> `0`).

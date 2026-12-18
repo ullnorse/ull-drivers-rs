@@ -1,4 +1,5 @@
-//! BLE HOGP UUID constants and advertising data matching for Xbox controllers.
+//! BLE HOGP UUID constants, advertising LTV matching, and smart-eviction scan caching
+//! for Xbox Wireless Controllers (Series X|S Model 1914 and LESC-updated 5.x One S Model 1708).
 
 /// HID Service UUID16 (`0x1812`).
 pub const HID_SERVICE_UUID: u16 = 0x1812;
@@ -83,6 +84,12 @@ impl AdvInfo {
         }
     }
 
+    /// Returns `true` if at least one Xbox-relevant advertising indicator flag is set.
+    #[must_use]
+    pub const fn has_any_indicator(&self) -> bool {
+        self.has_hid_service || self.is_gamepad_appearance || self.is_microsoft || self.is_xbox_name
+    }
+
     /// Returns `true` if the parsed flags identify an Xbox Wireless Controller.
     ///
     /// Matches when:
@@ -161,8 +168,8 @@ pub fn parse_adv_info(adv_data: &[u8]) -> AdvInfo {
 
 /// Returns `true` if a single BLE advertising or scan-response packet matches an Xbox controller.
 ///
-/// For stacks that deliver `ADV` and `SCAN_RSP` separately, call [`parse_adv_info`] on each
-/// packet and combine them with [`AdvInfo::merge`] before calling [`AdvInfo::is_xbox`].
+/// For stacks that deliver `ADV_IND` and `SCAN_RSP` separately, use [`AdvMatcherCache`] (or
+/// call [`parse_adv_info`] on each packet and combine them with [`AdvInfo::merge`]).
 ///
 /// ```
 /// use ull_xbox_ble::is_xbox_advertisement;
@@ -177,6 +184,121 @@ pub fn parse_adv_info(adv_data: &[u8]) -> AdvInfo {
 #[must_use]
 pub fn is_xbox_advertisement(adv_data: &[u8]) -> bool {
     parse_adv_info(adv_data).is_xbox()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+struct PeerEntry<K> {
+    key: K,
+    info: AdvInfo,
+    connectable: bool,
+}
+
+/// Fixed-capacity, zero-allocation BLE scan cache that merges [`AdvInfo`] across split
+/// `ADV_IND` and `SCAN_RSP` packets per peer `K` with smart eviction.
+///
+/// Tracks `connectable` state per peer (sticky once `true`) and protects partial indicator-bearing
+/// entries (such as an Xbox `ADV_IND` advertising HID `0x1812` while awaiting its `SCAN_RSP` name)
+/// from being evicted by noisy unrelated BLE beacons:
+/// - When full, [`AdvMatcherCache::record`] first evicts a slot whose [`AdvInfo::has_any_indicator`]
+///   is `false`, advancing a round-robin cursor.
+/// - It only falls back to round-robin eviction of an indicator-bearing slot when all `N` slots
+///   carry at least one indicator.
+///
+/// ```
+/// use ull_xbox_ble::AdvMatcherCache;
+///
+/// let mut cache = AdvMatcherCache::<[u8; 6], 8>::new();
+/// let peer = [0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33];
+///
+/// // Connectable ADV_IND carries only HID service UUID (0x1812)
+/// assert!(!cache.record(peer, true, &[0x03, 0x03, 0x12, 0x18]));
+///
+/// // Non-connectable SCAN_RSP supplies the local name
+/// let scan_rsp = [0x09, 0x09, b'X', b'b', b'o', b'x', b' ', b'P', b'a', b'd'];
+/// assert!(cache.record(peer, false, &scan_rsp));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct AdvMatcherCache<K, const N: usize> {
+    entries: [Option<PeerEntry<K>>; N],
+    next_evict: usize,
+}
+
+impl<K, const N: usize> Default for AdvMatcherCache<K, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K, const N: usize> AdvMatcherCache<K, N> {
+    /// Creates an empty [`AdvMatcherCache`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [const { None }; N],
+            next_evict: 0,
+        }
+    }
+}
+
+impl<K: Copy, const N: usize> AdvMatcherCache<K, N> {
+    /// Clears all cached peer entries and resets the round-robin eviction cursor.
+    pub const fn clear(&mut self) {
+        self.entries = [None; N];
+        self.next_evict = 0;
+    }
+}
+
+impl<K: Copy + PartialEq, const N: usize> AdvMatcherCache<K, N> {
+    /// Parses `adv_data`, merges its [`AdvInfo`] and sticky `connectable` flag into the entry for
+    /// `key`, and returns `true` when the peer is connectable and its merged [`AdvInfo::is_xbox`]
+    /// check succeeds.
+    #[must_use]
+    pub fn record(&mut self, key: K, connectable: bool, adv_data: &[u8]) -> bool {
+        let parsed = parse_adv_info(adv_data);
+        if N == 0 {
+            return connectable && parsed.is_xbox();
+        }
+
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.key == key {
+                entry.info = entry.info.merge(parsed);
+                entry.connectable |= connectable;
+                return entry.connectable && entry.info.is_xbox();
+            }
+        }
+
+        let entry = PeerEntry {
+            key,
+            info: parsed,
+            connectable,
+        };
+        let matched = entry.connectable && entry.info.is_xbox();
+
+        if let Some(free_slot) = self.entries.iter_mut().find(|slot| slot.is_none()) {
+            *free_slot = Some(entry);
+            return matched;
+        }
+
+        let evict_idx = self.select_evict_slot();
+        self.entries[evict_idx] = Some(entry);
+        matched
+    }
+
+    fn select_evict_slot(&mut self) -> usize {
+        for offset in 0..N {
+            let idx = (self.next_evict + offset) % N;
+            if self.entries[idx].is_some_and(|existing| !existing.info.has_any_indicator()) {
+                self.next_evict = (idx + 1) % N;
+                return idx;
+            }
+        }
+
+        let idx = self.next_evict % N;
+        self.next_evict = (idx + 1) % N;
+        idx
+    }
 }
 
 fn contains_xbox_ascii(bytes: &[u8]) -> bool {

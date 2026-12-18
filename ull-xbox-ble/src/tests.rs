@@ -1,12 +1,13 @@
 extern crate std;
 
 use crate::{
-    AdvInfo, BATTERY_LEVEL_UUID, BATTERY_SERVICE_UUID, Buttons, CCCD_UUID, DEFAULT_SPEED_PERCENT,
-    Dpad, GAP_APPEARANCE_GAMEPAD, HID_CONTROL_POINT_UUID, HID_INFORMATION_UUID,
-    HID_PROTOCOL_MODE_UUID, HID_REPORT_MAP_UUID, HID_REPORT_UUID, HID_SERVICE_UUID,
-    MAX_SPEED_PERCENT, MICROSOFT_COMPANY_ID, MIN_SPEED_PERCENT, MappedInput, ParseError,
-    REPORT_REFERENCE_UUID, Rumble, XboxDriveMapper, XboxReport, is_xbox_advertisement,
-    parse_adv_info,
+    AdvInfo, AdvMatcherCache, BATTERY_LEVEL_UUID, BATTERY_SERVICE_UUID, Buttons, CCCD_UUID,
+    DEFAULT_SPEED_PERCENT, Dpad, GAP_APPEARANCE_GAMEPAD, HID_CONTROL_POINT_UUID,
+    HID_INFORMATION_UUID, HID_PROTOCOL_MODE_UUID, HID_REPORT_MAP_UUID, HID_REPORT_UUID,
+    HID_SERVICE_UUID, MAX_SPEED_PERCENT, MICROSOFT_COMPANY_ID, MIN_SPEED_PERCENT, MappedInput,
+    PROTOCOL_MODE_REPORT, ParseError, REPORT_REFERENCE_UUID, REPORT_TYPE_FEATURE,
+    REPORT_TYPE_INPUT, REPORT_TYPE_OUTPUT, ReportReference, ReportType, Rumble, XboxDriveMapper,
+    XboxReport, is_xbox_advertisement, parse_adv_info,
 };
 
 fn centered_body() -> [u8; 16] {
@@ -426,10 +427,205 @@ fn mapper_lb_rb_speed_edges_clamping_aux_and_estop() {
 }
 
 #[test]
+fn report_reference_constants_and_parser() {
+    assert_eq!(PROTOCOL_MODE_REPORT, 0x01);
+    assert_eq!(REPORT_TYPE_INPUT, 0x01);
+    assert_eq!(REPORT_TYPE_OUTPUT, 0x02);
+    assert_eq!(REPORT_TYPE_FEATURE, 0x03);
+
+    // Const evaluation check + Input Report ID 1 (Gamepad state)
+    const GAMEPAD_IN: Option<ReportReference> = ReportReference::parse(&[0x01, 0x01]);
+    const {
+        assert!(match GAMEPAD_IN {
+            Some(r) => r.is_gamepad_input() && !r.is_rumble_output(),
+            None => false,
+        });
+    }
+    assert_eq!(
+        GAMEPAD_IN,
+        Some(ReportReference {
+            id: 1,
+            kind: ReportType::Input,
+        })
+    );
+
+    // Guide / secondary Input Report ID 2
+    let guide_in = ReportReference::parse(&[0x02, REPORT_TYPE_INPUT]).unwrap();
+    assert_eq!(
+        guide_in,
+        ReportReference {
+            id: 2,
+            kind: ReportType::Input,
+        }
+    );
+    assert!(!guide_in.is_gamepad_input());
+    assert!(!guide_in.is_rumble_output());
+
+    // Rumble Output Report ID 3
+    let rumble_out = ReportReference::parse(&[0x03, REPORT_TYPE_OUTPUT]).unwrap();
+    assert_eq!(
+        rumble_out,
+        ReportReference {
+            id: 3,
+            kind: ReportType::Output,
+        }
+    );
+    assert!(!rumble_out.is_gamepad_input());
+    assert!(rumble_out.is_rumble_output());
+
+    // Non-rumble Output Report ID 1 must not match rumble or gamepad input
+    let other_out = ReportReference::parse(&[0x01, REPORT_TYPE_OUTPUT]).unwrap();
+    assert!(!other_out.is_gamepad_input());
+    assert!(!other_out.is_rumble_output());
+
+    // Feature Report (e.g. ID 1 and ID 3)
+    for id in [0x01, 0x03, 0x04] {
+        let feat = ReportReference::parse(&[id, REPORT_TYPE_FEATURE]).unwrap();
+        assert_eq!(
+            feat,
+            ReportReference {
+                id,
+                kind: ReportType::Feature,
+            }
+        );
+        assert!(!feat.is_gamepad_input());
+        assert!(!feat.is_rumble_output());
+    }
+
+    // Invalid descriptor lengths
+    assert_eq!(ReportReference::parse(&[]), None);
+    assert_eq!(ReportReference::parse(&[0x01]), None);
+    assert_eq!(ReportReference::parse(&[0x01, 0x01, 0x00]), None);
+    assert_eq!(ReportReference::parse(&[0x03, 0x02, 0x00, 0x00]), None);
+
+    // Invalid report types
+    for bad_type in [0x00, 0x04, 0x80, 0xFF] {
+        assert_eq!(ReportReference::parse(&[0x01, bad_type]), None);
+    }
+}
+
+#[test]
+fn report_parse_auto_handles_16_17_wrong_id_and_invalid_lengths() {
+    let mut body = centered_body();
+    body[8..10].copy_from_slice(&512u16.to_le_bytes());
+    body[12] = 3; // East
+    body[13] = 1 << 0; // A
+    body[15] = 1 << 0; // Share
+
+    let expected = XboxReport::parse(&body).unwrap();
+
+    // 16-byte raw GATT notification
+    assert_eq!(XboxReport::parse_auto(&body), Some(expected));
+
+    // 17-byte Report-ID-prefixed report
+    let mut with_id = [0u8; 17];
+    with_id[0] = XboxReport::REPORT_ID;
+    with_id[1..].copy_from_slice(&body);
+    assert_eq!(XboxReport::parse_auto(&with_id), Some(expected));
+
+    // Wrong leading Report ID in 17-byte packet
+    for bad_id in [0x00, 0x02, 0x03, 0xFF] {
+        with_id[0] = bad_id;
+        assert_eq!(XboxReport::parse_auto(&with_id), None);
+    }
+
+    // Short / legacy 15-byte / Guide 2-byte / empty / overlong slices
+    assert_eq!(XboxReport::parse_auto(&[]), None);
+    assert_eq!(XboxReport::parse_auto(&[0x01, 0x00]), None);
+    assert_eq!(XboxReport::parse_auto(&[0u8; 15]), None);
+    assert_eq!(XboxReport::parse_auto(&[0x01; 18]), None);
+    assert_eq!(XboxReport::parse_auto(&[0x01; 32]), None);
+}
+
+#[test]
+fn adv_matcher_cache_merges_split_packets_and_enforces_connectable() {
+    let adv_only_hid = [0x03, 0x03, 0x12, 0x18];
+    let scan_rsp_name = [
+        0x19, 0x09, b'X', b'b', b'o', b'x', b' ', b'W', b'i', b'r', b'e', b'l', b'e', b's', b's',
+        b' ', b'C', b'o', b'n', b't', b'r', b'o', b'l', b'l', b'e', b'r',
+    ];
+    let full_xbox_adv = [
+        0x03, 0x03, 0x12, 0x18, // HID
+        0x03, 0x19, 0xC4, 0x03, // Gamepad appearance
+    ];
+
+    let mut cache = AdvMatcherCache::<u8, 4>::default();
+
+    // Non-connectable peer sending Xbox-matching advertising data must NOT match
+    assert!(!cache.record(1, false, &full_xbox_adv));
+    assert!(!cache.record(2, false, &adv_only_hid));
+    assert!(!cache.record(2, false, &scan_rsp_name));
+
+    // Standard split sequence: connectable ADV_IND (HID) -> non-connectable SCAN_RSP (Xbox name)
+    assert!(!cache.record(3, true, &adv_only_hid));
+    assert!(cache.record(3, false, &scan_rsp_name));
+
+    // Out-of-order arrival: SCAN_RSP cached first, then connectable ADV_IND completes match
+    assert!(!cache.record(4, false, &scan_rsp_name));
+    assert!(cache.record(4, true, &adv_only_hid));
+
+    // clear() resets cached state
+    cache.clear();
+    assert!(!cache.record(3, false, &scan_rsp_name));
+}
+
+#[test]
+fn adv_matcher_cache_smart_eviction_preserves_partial_xbox_under_beacon_flood() {
+    let adv_only_hid = [0x03, 0x03, 0x12, 0x18];
+    let scan_rsp_name = [0x09, 0x09, b'X', b'b', b'o', b'x', b' ', b'P', b'a', b'd'];
+    let keyboard_hid = [
+        0x03, 0x03, 0x12, 0x18, // HID
+        0x03, 0x19, 0xC1, 0x03, // Keyboard appearance
+    ];
+    let noisy_beacon = [
+        0x02, 0x01, 0x06, // Flags
+        0x05, 0xFF, 0x4C, 0x00, 0x02,
+        0x15, // Apple iBeacon manufacturer data (no Xbox indicators)
+    ];
+    assert!(!parse_adv_info(&noisy_beacon).has_any_indicator());
+    assert!(parse_adv_info(&adv_only_hid).has_any_indicator());
+
+    let mut cache = AdvMatcherCache::<u16, 4>::new();
+    let xbox_peer = 1u16;
+    let keyboard_peer = 2u16;
+
+    // Xbox controller sends connectable ADV_IND with HID UUID only (awaiting SCAN_RSP)
+    assert!(!cache.record(xbox_peer, true, &adv_only_hid));
+    // Another indicator-bearing non-Xbox HID device occupies a second slot
+    assert!(!cache.record(keyboard_peer, true, &keyboard_hid));
+
+    // Flood cache of capacity 4 with 64 distinct unrelated BLE beacons (> 15x capacity)
+    for beacon_id in 100..164 {
+        assert!(!cache.record(beacon_id, true, &noisy_beacon));
+    }
+
+    // Delayed SCAN_RSP from the Xbox controller arrives and still merges + matches!
+    assert!(cache.record(xbox_peer, false, &scan_rsp_name));
+
+    // Fallback eviction check: when ALL 4 slots hold indicator-bearing peers, round-robin
+    // fallback still admits a new Xbox peer instead of wedging the cache.
+    cache.clear();
+    for hid_peer in 10..14 {
+        assert!(!cache.record(hid_peer, true, &keyboard_hid));
+    }
+    let second_xbox = 99u16;
+    assert!(!cache.record(second_xbox, true, &adv_only_hid));
+    assert!(cache.record(second_xbox, false, &scan_rsp_name));
+
+    // Zero-capacity cache never panics
+    let mut zero = AdvMatcherCache::<u8, 0>::new();
+    assert!(!zero.record(1, true, &adv_only_hid));
+    assert!(zero.record(1, true, &[0x03, 0x03, 0x12, 0x18, 0x03, 0x19, 0xC4, 0x03]));
+}
+
+#[test]
 fn types_are_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<AdvInfo>();
+    assert_send_sync::<AdvMatcherCache<[u8; 6], 8>>();
     assert_send_sync::<ParseError>();
+    assert_send_sync::<ReportType>();
+    assert_send_sync::<ReportReference>();
     assert_send_sync::<Dpad>();
     assert_send_sync::<Buttons>();
     assert_send_sync::<XboxReport>();
@@ -443,7 +639,10 @@ fn types_are_send_and_sync() {
 fn types_are_defmt_format() {
     fn assert_format<T: defmt::Format>() {}
     assert_format::<AdvInfo>();
+    assert_format::<AdvMatcherCache<[u8; 6], 8>>();
     assert_format::<ParseError>();
+    assert_format::<ReportType>();
+    assert_format::<ReportReference>();
     assert_format::<Dpad>();
     assert_format::<Buttons>();
     assert_format::<XboxReport>();
